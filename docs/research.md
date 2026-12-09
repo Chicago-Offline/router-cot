@@ -482,3 +482,52 @@ listener on the Mac's `en6` (same L2) received zero. Suspect the macOS
 application firewall silently dropping inbound UDP to an unsigned binary
 launched over SSH, not the router. **Unverified** — do not record this as a
 router-cot defect until an ATAK handset on `chioff-mesh` has been tried.
+
+## 🎯 ATAK validation on hardware (2026-12-08, Samsung Galaxy Tab Active3)
+
+Tablet associated to `chioff-mesh` at -52 dBm, DHCP `10.73.0.228`. ATAK running.
+**The marker appeared.** Eric's first attempt showed nothing only because the
+marker display was switched off on his end, not because of the wire format.
+
+### SPEC §8 resolved: XML is accepted, protobuf is not required to transmit
+
+ATAK rendered our plain CoT 2.0 XML from `239.2.3.1:6969` with no plugin, no
+TAK server and no protocol negotiation. The XML default stands.
+
+### ATAK transmits TAK Protocol v1 protobuf, not XML
+
+Measured, not assumed — 21 datagrams in 45 s from `10.73.0.228` to the same group:
+
+```
+03:38:30  10.73.0.228:43279  348B  non-XML (first bytes bf01bf0a0012d402)
+```
+
+The `bf 01 bf` prefix is the TAK Protocol v1 mesh header (magic, version,
+magic) followed by a protobuf `TakMessage`. So the group carries **both**
+encodings simultaneously and each side reads what it understands.
+
+This only matters if router-cot ever grows a receive path. It also justifies
+`listen` reporting non-XML payloads honestly instead of guessing: a tool that
+assumed XML would have reported the group as silent while 21 datagrams a
+minute went past.
+
+### 🔴 Float noise on the wire, caught by reading our own capture
+
+The same capture showed what we were actually sending:
+
+```
+lat="41.922776166666665"  hae="158.60000000000002"
+```
+
+Artefacts of the NMEA minutes-to-degrees division, carried all the way out by
+`strconv.FormatFloat(v, 'f', -1, 64)` doing exactly what it was asked. Seventeen
+significant figures on a receiver good to a few metres is not precision, it is
+noise, and it costs bytes on a link where datagrams are already 534 B.
+
+Now rounded at construction: lat/lon to 7 places (~11 mm), metres to 2,
+course to 1. All far below what the hardware resolves, so nothing real is
+lost. Pinned by `TestNumericAttributesAreTrimmed`.
+
+**Lesson: read your own traffic.** Both unit tests and the end-to-end test
+passed while this was going out. Nothing asserted on the *shape* of a number,
+only on its value, and the hexdump is where it became obvious.

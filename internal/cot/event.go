@@ -9,6 +9,7 @@ package cot
 import (
 	"encoding/xml"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -72,6 +73,33 @@ func (n *Num) UnmarshalXMLAttr(attr xml.Attr) error {
 	}
 	*n = Num(v)
 	return nil
+}
+
+// Rounding limits for CoT numeric attributes.
+//
+// A float64 straight out of an NMEA division carries noise that is both
+// meaningless and ugly on the wire: the first hardware capture sent
+// lat="41.922776166666665" and hae="158.60000000000002". These limits are
+// chosen well below what the hardware can actually resolve, so nothing real
+// is discarded.
+const (
+	// latLonPlaces is ~11 mm at the equator. A u-blox 7 is good to metres.
+	latLonPlaces = 7
+	// metrePlaces is centimetres, for altitude, accuracy and speed.
+	metrePlaces = 2
+	// degreePlaces is for course over ground.
+	degreePlaces = 1
+)
+
+// round trims a value to places decimal digits.
+//
+// The unknown sentinel is already integral, so it passes through untouched.
+func round(v float64, places int) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return v
+	}
+	p := math.Pow(10, float64(places))
+	return math.Round(v*p) / p
 }
 
 // Point is the CoT location element. All values are required by the schema,
@@ -204,11 +232,11 @@ func FromFix(f gnss.Fix, cfg Config, now time.Time, maxAge time.Duration) (*Even
 		Start:   FormatTime(f.Time),
 		Stale:   FormatTime(f.Time.Add(stale)),
 		Point: Point{
-			Lat: Num(f.Lat),
-			Lon: Num(f.Lon),
-			HAE: Num(hae),
-			CE:  Num(valueOrUnknown(f.EPH, f.EPHValid)),
-			LE:  Num(valueOrUnknown(f.EPV, f.EPVValid)),
+			Lat: Num(round(f.Lat, latLonPlaces)),
+			Lon: Num(round(f.Lon, latLonPlaces)),
+			HAE: Num(round(hae, metrePlaces)),
+			CE:  Num(round(valueOrUnknown(f.EPH, f.EPHValid), metrePlaces)),
+			LE:  Num(round(valueOrUnknown(f.EPV, f.EPVValid), metrePlaces)),
 		},
 	}
 
@@ -225,7 +253,10 @@ func FromFix(f gnss.Fix, cfg Config, now time.Time, maxAge time.Duration) (*Even
 	// stationary u-blox omits course entirely, and a hardcoded 0.0 heading
 	// would be a fabricated bearing.
 	if f.SpeedValid && f.CourseValid {
-		d.Track = &Track{Speed: Num(f.SpeedMPS), Course: Num(f.CourseDeg)}
+		d.Track = &Track{
+			Speed:  Num(round(f.SpeedMPS, metrePlaces)),
+			Course: Num(round(f.CourseDeg, degreePlaces)),
+		}
 	}
 	d.Remarks = cfg.Remarks
 	ev.Detail = d

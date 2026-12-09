@@ -300,3 +300,36 @@ func TestFormatTimeIsUTCWithMillis(t *testing.T) {
 		t.Errorf("millis dropped: %q", got)
 	}
 }
+
+// The first hardware capture put lat="41.922776166666665" and
+// hae="158.60000000000002" on the wire: float noise from the NMEA
+// minutes-to-degrees division, well below what a u-blox 7 can resolve.
+func TestNumericAttributesAreTrimmed(t *testing.T) {
+	f := goodFix()
+	f.Lat = 41.922776166666665
+	f.Lon = -87.68280083333333
+	f.HAE, f.HAEValid = 158.60000000000002, true
+	f.SpeedMPS, f.SpeedValid = 0.2866666666666667, true
+	f.CourseDeg, f.CourseValid = 271.43333333333334, true
+
+	s := string(mustMarshal(t, mustEvent(t, f, testConfig())))
+
+	for _, want := range []string{
+		`lat="41.9227762"`,
+		`lon="-87.6828008"`,
+		`hae="158.6"`,
+		`ce="9999999"`,
+		`speed="0.29"`,
+		`course="271.4"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %s in\n%s", want, s)
+		}
+	}
+	// 7 decimal places is ~11 mm. Anything longer is noise, not precision.
+	for _, bad := range []string{"41.922776166", "158.600000000"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("untrimmed value %s survived", bad)
+		}
+	}
+}
