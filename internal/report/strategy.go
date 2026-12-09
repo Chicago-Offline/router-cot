@@ -40,6 +40,17 @@ const (
 	DefaultTurnDegrees = 45
 	DefaultMinSpeedMPS = 1.0
 
+	// DefaultMinSats is one more satellite than a 3D solution geometrically
+	// requires, so there is some redundancy behind the position. Measured on
+	// a stationary GL-MT3000 with a u-blox 7 indoors: a 3-to-4 satellite
+	// solution flipping between 2D and 3D reported 2.1-2.6 m/s of ground
+	// speed on a router bolted to a shelf, and hopped 30 m in five seconds
+	// when the constellation changed under it.
+	DefaultMinSats = 5
+	// DefaultRequire3D is true for the same reason. A 2D solution has no
+	// height component and is the usual symptom of poor geometry.
+	DefaultRequire3D = true
+
 	// NoisyMoveMetres is the point below which ordinary GNSS scatter alone
 	// trips a distance trigger. A consumer-grade receiver standing still
 	// wanders several metres; set MoveMetres under this and a stationary
@@ -79,7 +90,43 @@ type Config struct {
 	// A stationary receiver's reported course is noise spinning through
 	// 360 degrees, and without this floor it alone would fire the turn
 	// trigger on every fix.
+	//
+	// It is necessary but not sufficient: a marginal fix reports phantom
+	// speed well above any sane floor, which is what MinSats and Require3D
+	// are for.
 	MinSpeedMPS float64
+
+	// MinSats is the number of satellites below which movement is not
+	// believed. Zero disables the check.
+	MinSats int
+
+	// Require3D suppresses the movement triggers on a 2D solution.
+	Require3D bool
+}
+
+// TrustMotion reports whether f is a good enough solution for a change in it
+// to mean the router moved.
+//
+// This gates the triggers only. It never gates publication: a marginal fix is
+// still a position the operator asked to transmit, and withholding it would
+// put a stale marker on somebody's screen. The failure mode it prevents is the
+// opposite one -- a parked router reporting continuously because its own
+// solution is wandering, and claiming "moved 30 m" while bolted to a shelf.
+//
+// Both values come straight from the receiver. Nothing is derived from DOP
+// (D5): HDOP is geometry, not metres, and converting it would require
+// inventing a UERE.
+func (c Config) TrustMotion(f gnss.Fix) bool {
+	if !f.Valid {
+		return false
+	}
+	if c.Require3D && f.Mode != gnss.Mode3D {
+		return false
+	}
+	if c.MinSats > 0 && f.SatsUsed < c.MinSats {
+		return false
+	}
+	return true
 }
 
 // ErrUnknownMode is returned for a strategy name that is not implemented.
@@ -109,6 +156,9 @@ func (c Config) Validate() error {
 	}
 	if c.MinSpeedMPS < 0 {
 		return errors.New("minimum speed cannot be negative")
+	}
+	if c.MinSats < 0 {
+		return errors.New("minimum satellite count cannot be negative")
 	}
 	return nil
 }
@@ -144,9 +194,11 @@ type Gate struct {
 	last        time.Time
 	lastLat     float64
 	lastLon     float64
+	lastTrusted bool
 	lastCourse  float64
 	hasCourse   bool
 	reasonCount map[string]int
+	untrusted   int
 }
 
 // New returns a Gate for cfg. Call Validate first.
@@ -171,18 +223,30 @@ func (g *Gate) Decide(f gnss.Fix, now time.Time) Decision {
 		return Decision{Publish: true, Reason: "interval"}
 	}
 
+	// The movement triggers need a solution worth believing at BOTH ends of
+	// the comparison. Measuring distance from a reference position that was
+	// itself a 3-satellite hop produces a phantom move on the next good fix,
+	// so an untrusted reference disqualifies the distance trigger until the
+	// heartbeat publishes a trustworthy one and resets it.
+	trusted := g.cfg.TrustMotion(f)
+	if !trusted {
+		g.untrusted++
+	}
+
 	// Distance and course are checked before the heartbeat so that a report
 	// caused by real movement is attributed to movement, not to the clock.
-	if g.cfg.MoveMetres > 0 {
-		d := DistanceMetres(g.lastLat, g.lastLon, f.Lat, f.Lon)
-		if d >= g.cfg.MoveMetres {
-			return Decision{Publish: true, Reason: "moved", Detail: fmt.Sprintf("moved %.0f m", d)}
+	if trusted && g.lastTrusted {
+		if g.cfg.MoveMetres > 0 {
+			d := DistanceMetres(g.lastLat, g.lastLon, f.Lat, f.Lon)
+			if d >= g.cfg.MoveMetres {
+				return Decision{Publish: true, Reason: "moved", Detail: fmt.Sprintf("moved %.0f m", d)}
+			}
 		}
-	}
-	if g.cfg.TurnDegrees > 0 && g.hasCourse && f.CourseValid && g.movingEnough(f) {
-		t := CourseChangeDegrees(g.lastCourse, f.CourseDeg)
-		if t >= g.cfg.TurnDegrees {
-			return Decision{Publish: true, Reason: "turned", Detail: fmt.Sprintf("turned %.0f deg", t)}
+		if g.cfg.TurnDegrees > 0 && g.hasCourse && f.CourseValid && g.movingEnough(f) {
+			t := CourseChangeDegrees(g.lastCourse, f.CourseDeg)
+			if t >= g.cfg.TurnDegrees {
+				return Decision{Publish: true, Reason: "turned", Detail: fmt.Sprintf("turned %.0f deg", t)}
+			}
 		}
 	}
 	if since >= g.cfg.MaxInterval {
@@ -206,8 +270,14 @@ func (g *Gate) movingEnough(f gnss.Fix) bool {
 func (g *Gate) Accept(f gnss.Fix, now time.Time, reason string) {
 	g.published = true
 	g.last = now
+	// The reference is always the position that actually went on the wire,
+	// trustworthy or not, because "distance since the last report" has to be
+	// measured from what the client was last told. Whether that reference is
+	// believable is recorded alongside it rather than silently substituted.
 	g.lastLat, g.lastLon = f.Lat, f.Lon
-	if f.CourseValid {
+	g.lastTrusted = g.cfg.TrustMotion(f)
+	g.hasCourse = false
+	if f.CourseValid && g.lastTrusted {
 		g.lastCourse, g.hasCourse = f.CourseDeg, true
 	}
 	if reason != "" {
@@ -230,12 +300,20 @@ func (g *Gate) Breakdown() string {
 	if len(parts) == 0 {
 		return ""
 	}
+	if g.untrusted > 0 {
+		parts = append(parts, fmt.Sprintf("untrusted=%d", g.untrusted))
+	}
 	out := parts[0]
 	for _, p := range parts[1:] {
 		out += " " + p
 	}
 	return out
 }
+
+// Untrusted reports how many fixes were too weak for their movement to be
+// believed. A high count next to a low published count means the receiver,
+// not the thresholds, is the limiting factor.
+func (g *Gate) Untrusted() int { return g.untrusted }
 
 // DistanceMetres is the great-circle distance between two WGS-84 coordinates.
 func DistanceMetres(lat1, lon1, lat2, lon2 float64) float64 {

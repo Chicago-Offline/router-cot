@@ -122,20 +122,51 @@ travelled two metres or two hundred.
 | nothing changed, but the marker must not go stale | `max_interval` | 1m |
 | floor on the transmit rate, in every mode | `interval` | 5s |
 | ground speed below which course is treated as noise | `min_speed` (m/s) | 1.0 |
+| satellites below which movement is not believed | `min_sats` | 5 |
+| ignore movement from a 2D solution | `require_3d` | 1 |
 
-Three things worth knowing before tuning it:
+#### Why the movement triggers are gated on fix quality
+
+Measured 2026-12-09, GL-MT3000 with a u-blox 7 indoors, **bolted to a shelf**:
+
+```
+mode=3d quality=1 sats=4/13  hdop=5.26  speed=2.57m/s course=71.44deg
+mode=2d quality=1 sats=3/13  hdop=4.84  speed=2.34m/s course=unknown
+mode=2d quality=1 sats=3/13  hdop=4.84  speed=2.25m/s course=unknown
+```
+
+The receiver reported 2.1–2.6 m/s of ground speed on a stationary router and
+hopped 30 m in five seconds when the constellation changed under it. Ten of ten
+adaptive reports in that run claimed `moved`. **`min_speed` does not save you**
+— phantom speed sails past any sane floor, and the one sample that carried a
+course would have fired the turn trigger on noise.
+
+So `min_sats` and `require_3d` gate the *triggers*: a weak solution's movement
+is not believed. They never gate publication — a marginal fix is still a
+position you asked to transmit, and withholding it would leave a stale marker
+on somebody's screen. It goes out on the heartbeat instead. Set `min_sats 0`
+and `require_3d 0` to turn the check off.
+
+Both values come straight from the receiver. Nothing is derived from DOP (D5):
+HDOP is geometry, not metres.
+
+#### Other things worth knowing before tuning
 
 - A `move_threshold` under about **10 m** is inside the scatter of a consumer
-  receiver standing still, so a parked router reports continuously while
-  claiming to be movement-driven. Not enforced — an RTK receiver has every
-  right to a 2 m threshold — but be deliberate.
-- `min_speed` exists because a stationary receiver's reported course is noise
-  spinning through 360°. Without a speed floor, that noise alone fires the turn
-  trigger on every fix.
+  receiver standing still. Not enforced — an RTK receiver has every right to a
+  2 m threshold — but be deliberate.
 - Distance is measured from the last position that **actually reached the
   wire**, not the last one produced. A fix withheld for clock skew, or one
   whose send failed, does not move the reference — otherwise a send outage
   quietly relocates the goalposts and the trigger can never fire.
+- A reference position that was itself an untrusted hop disqualifies the
+  distance trigger until the heartbeat transmits a believable one. Otherwise
+  the next good fix looks like a 50 m move.
+- The shutdown summary counts what fired, so you can tell a tuning problem from
+  a reception problem:
+  `published=11 withheld=27 failed=0 [first=1 moved=10 untrusted=203]`.
+  A high `untrusted` next to a low `published` means the antenna, not the
+  thresholds, is the limiting factor.
 
 With a fixed position nothing ever moves, so adaptive reduces to a heartbeat
 every `max_interval`. That is usually what you want for a fixed site.

@@ -8,8 +8,10 @@ import (
 	"github.com/Chicago-Offline/router-cot/internal/gnss"
 )
 
+// fixAt returns a solution good enough to be believed: 3D on seven
+// satellites. Tests that care about weak fixes degrade it explicitly.
 func fixAt(lat, lon float64) gnss.Fix {
-	return gnss.Fix{Lat: lat, Lon: lon, Valid: true}
+	return gnss.Fix{Lat: lat, Lon: lon, Valid: true, Mode: gnss.Mode3D, SatsUsed: 7}
 }
 
 func TestValidateRejectsBadConfigs(t *testing.T) {
@@ -149,6 +151,110 @@ func TestOnlyAcceptedFixesAdvanceTheGate(t *testing.T) {
 	// Pretend the send failed: no Accept. The same fix must still qualify.
 	if d := g.Decide(drifted, t0.Add(20*time.Second)); !d.Publish || d.Reason != "moved" {
 		t.Fatalf("gate advanced on an unpublished fix: %+v", d)
+	}
+}
+
+// Measured on hardware 2026-12-09: a stationary GL-MT3000 with a u-blox 7
+// indoors flipped between 2D and 3D on three to four satellites, reported
+// 2.1-2.6 m/s of ground speed while bolted to a shelf, and hopped 30 m in
+// five seconds. Ten of ten adaptive reports in that run claimed "moved".
+func TestWeakSolutionDoesNotCountAsMovement(t *testing.T) {
+	cfg := Config{
+		Mode: ModeAdaptive, MinInterval: 5 * time.Second, MaxInterval: time.Minute,
+		MoveMetres: 25, MinSats: DefaultMinSats, Require3D: DefaultRequire3D,
+	}
+	g := New(cfg)
+	t0 := time.Date(2026, 12, 9, 4, 43, 25, 0, time.UTC)
+	g.Accept(fixAt(41.9228, -87.6828), t0, "first")
+
+	// 56 m away, but on a 3-satellite 2D solution.
+	weak := fixAt(41.92330, -87.6828)
+	weak.Mode = gnss.Mode2D
+	weak.SatsUsed = 3
+	if d := g.Decide(weak, t0.Add(10*time.Second)); d.Publish {
+		t.Fatalf("a 3-satellite 2D hop was reported as movement: %+v", d)
+	}
+	if g.Untrusted() != 1 {
+		t.Fatalf("untrusted count = %d, want 1", g.Untrusted())
+	}
+
+	// The marker must still not be allowed to go stale.
+	d := g.Decide(weak, t0.Add(time.Minute))
+	if !d.Publish || d.Reason != "heartbeat" {
+		t.Fatalf("a weak fix must still heartbeat, got %+v", d)
+	}
+
+	// The same distance on a good solution is real movement.
+	strong := fixAt(41.92330, -87.6828)
+	if d := g.Decide(strong, t0.Add(10*time.Second)); !d.Publish || d.Reason != "moved" {
+		t.Fatalf("expected movement on a 3D fix, got %+v", d)
+	}
+}
+
+// Phantom speed is why MinSpeedMPS alone is not enough: the measured 2.5 m/s
+// sails past any sane floor.
+func TestPhantomSpeedCannotFireTheTurnTrigger(t *testing.T) {
+	cfg := Config{
+		Mode: ModeAdaptive, MinInterval: time.Second, MaxInterval: time.Hour,
+		TurnDegrees: 45, MinSpeedMPS: 1, MinSats: DefaultMinSats, Require3D: DefaultRequire3D,
+	}
+	g := New(cfg)
+	t0 := time.Date(2026, 12, 9, 4, 43, 25, 0, time.UTC)
+
+	parked := gnss.Fix{
+		Lat: 41.9228, Lon: -87.6828, Valid: true,
+		Mode: gnss.Mode2D, SatsUsed: 3,
+		CourseDeg: 71.44, CourseValid: true,
+		SpeedMPS: 2.57, SpeedValid: true, // phantom: the router is bolted down
+	}
+	g.Accept(parked, t0, "first")
+	spun := parked
+	spun.CourseDeg = 250
+	if d := g.Decide(spun, t0.Add(10*time.Second)); d.Publish {
+		t.Fatalf("phantom speed on a weak fix fired the turn trigger: %+v", d)
+	}
+}
+
+// A reference position that was itself a hop must not seed a phantom move on
+// the next good fix.
+func TestUntrustedReferenceDisqualifiesTheDistanceTrigger(t *testing.T) {
+	cfg := Config{
+		Mode: ModeAdaptive, MinInterval: time.Second, MaxInterval: time.Hour,
+		MoveMetres: 25, MinSats: DefaultMinSats, Require3D: DefaultRequire3D,
+	}
+	g := New(cfg)
+	t0 := time.Date(2026, 12, 9, 4, 43, 25, 0, time.UTC)
+
+	hop := fixAt(41.9228, -87.6828)
+	hop.Mode = gnss.Mode2D
+	hop.SatsUsed = 3
+	g.Accept(hop, t0, "heartbeat") // transmitted, but not believable
+
+	good := fixAt(41.92330, -87.6828) // 56 m from the hop
+	if d := g.Decide(good, t0.Add(10*time.Second)); d.Publish {
+		t.Fatalf("measured movement from an untrusted reference: %+v", d)
+	}
+	// Once a believable position is transmitted, the trigger works again.
+	g.Accept(good, t0.Add(20*time.Second), "heartbeat")
+	further := fixAt(41.92380, -87.6828)
+	if d := g.Decide(further, t0.Add(30*time.Second)); !d.Publish || d.Reason != "moved" {
+		t.Fatalf("expected movement from a trusted reference, got %+v", d)
+	}
+}
+
+func TestTrustMotionChecksAreIndependentlyDisableable(t *testing.T) {
+	weak := gnss.Fix{Valid: true, Mode: gnss.Mode2D, SatsUsed: 3}
+	if !(Config{}).TrustMotion(weak) {
+		t.Fatal("with both checks disabled every valid fix should be trusted")
+	}
+	if (Config{Require3D: true}).TrustMotion(weak) {
+		t.Fatal("Require3D should reject a 2D fix")
+	}
+	if (Config{MinSats: 5}).TrustMotion(weak) {
+		t.Fatal("MinSats should reject a 3-satellite fix")
+	}
+	if (Config{}).TrustMotion(gnss.Fix{Valid: false}) {
+		t.Fatal("an invalid fix is never trustworthy")
 	}
 }
 

@@ -25,6 +25,18 @@ _opt() {
 	return 0
 }
 
+# _boolopt <flag> <uci-option> <default> -- append "-flag=0" or "-flag=1".
+#
+# Distinct from _flag: that one can only turn something ON, which is useless
+# for a flag whose Go default is true. This spells the value out so UCI can
+# switch it either way.
+_boolopt() {
+	local val
+	config_get_bool val main "$2" "$3"
+	procd_append_param command "-$1=$val"
+	return 0
+}
+
 # _flag <flag> <uci-option> -- append a bare "-flag" when the option is true.
 _flag() {
 	local val
@@ -130,6 +142,8 @@ start_service() {
 	_opt move-threshold move_threshold
 	_opt turn-threshold turn_threshold
 	_opt min-speed min_speed
+	_opt min-sats min_sats
+	_boolopt require-3d require_3d 1
 
 	# retry 0 = never stop retrying. A USB receiver can be unplugged for a
 	# while without that being a reason to give up on the service.

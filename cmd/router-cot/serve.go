@@ -82,6 +82,8 @@ func cmdServe(args []string) int {
 	moveMetres := fs.Float64("move-threshold", report.DefaultMoveMetres, "adaptive: metres from the last published position that trigger a report (0 disables)")
 	turnDegrees := fs.Float64("turn-threshold", report.DefaultTurnDegrees, "adaptive: course change in degrees that triggers a report (0 disables)")
 	minSpeed := fs.Float64("min-speed", report.DefaultMinSpeedMPS, "adaptive: ground speed in m/s below which course changes are treated as noise")
+	minSats := fs.Int("min-sats", report.DefaultMinSats, "adaptive: satellites below which movement is not believed (0 disables)")
+	require3D := fs.Bool("require-3d", report.DefaultRequire3D, "adaptive: do not believe movement reported by a 2D solution")
 
 	dryRun := fs.Bool("dry-run", false, "print the CoT XML instead of transmitting")
 	_ = fs.Parse(args)
@@ -108,6 +110,8 @@ func cmdServe(args []string) int {
 		MoveMetres:  *moveMetres,
 		TurnDegrees: *turnDegrees,
 		MinSpeedMPS: *minSpeed,
+		MinSats:     *minSats,
+		Require3D:   *require3D,
 	}
 	if err := rc.Validate(); err != nil {
 		errLog.Printf("error: %v", err)

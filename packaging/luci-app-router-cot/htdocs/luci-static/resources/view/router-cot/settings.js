@@ -228,6 +228,19 @@ return view.extend({
 		o.placeholder = '1.0';
 		o.datatype = 'ufloat';
 
+		o = s.taboption('reporting', form.Value, 'min_sats', _('Minimum satellites'),
+			_('Do not believe movement reported on fewer satellites than this. 0 disables the check. A weak solution wanders tens of metres and reports ground speed on a router that is bolted down, so without this a parked node reports continuously. It still transmits on the heartbeat.'));
+		o.depends('strategy', 'adaptive');
+		o.default = '5';
+		o.placeholder = '5';
+		o.datatype = 'range(0,32)';
+
+		o = s.taboption('reporting', form.Flag, 'require_3d', _('Require a 3D fix for movement'),
+			_('Ignore movement reported by a 2D solution. 2D means no height component and is the usual symptom of poor geometry. Affects the movement triggers only, never whether the position is transmitted.'));
+		o.depends('strategy', 'adaptive');
+		o.default = '1';
+		o.rmempty = false;
+
 		o = s.taboption('reporting', form.Value, 'stale', _('Stale after'),
 			_('How long a client keeps the marker after the event time. Must be longer than the longest gap between transmissions.'));
 		o.default = '5m';
