@@ -1,0 +1,16 @@
+# Go
+/router-cot
+/dist/
+/bin/
+*.test
+*.out
+coverage.*
+
+# OpenWrt build artifacts
+*.ipk
+*.apk
+
+# Editor/OS
+.DS_Store
+.idea/
+.vscode/
