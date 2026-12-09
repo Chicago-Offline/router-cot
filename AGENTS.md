@@ -19,6 +19,8 @@ before writing code.
   `~/src/openmanet-protobufs` — local clones for SPEC §2 inspection.
 - `~/src/dmr-cot` — prior Chicago Offline CoT work; proven codec + ATAK
   multicast interop lessons.
+- `~/src/openwrt` — upstream openwrt/openwrt clone (master, current as of
+  2026-12-08): target defs, kmod names, procd/init conventions, ugps source.
 - Bench GPS: u-blox 7 (`1546:01a7`, cdc-acm). GL-MT3000 availability: ask Eric.
 
 ## Conventions
