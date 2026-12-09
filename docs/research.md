@@ -377,11 +377,58 @@ insistence on physical testing earned its place within an hour of first code.
   vendored, translated or line-by-line adapted into this repo. Same rule
   applies to any other GPL upstream we inspect. Anything reused verbatim must
   be MIT/BSD/Apache-2.0 and attributed.
+- **D7 (2026-12-08) — our own dmr-cot is GPL-3.0-or-later too, so clean-room
+  applies there as well.** `~/src/dmr-cot` carries `Copyright (C) 2026 Chicago
+  Offline` under GPL-3.0-or-later (13 commits: Eric 8, Relay 5). Eric holds the
+  copyright and *could* relicense it, but I did not assume that on his behalf,
+  so `internal/cot` was written clean-room from the public CoT 2.0 schema. The
+  knowledge recorded above from dmr-cot — the multicast group, the loopback
+  echo trap, port 6969 carrying non-CoT traffic — is fact, not expression, and
+  stays usable. If Eric wants direct reuse of the dmr-cot codec (notably the
+  TAK protobuf path, which we will need for SPEC §8), the clean move is an
+  explicit MIT relicense or dual-license of that file, not a quiet copy.
+- **D8 (2026-12-08) — CoT numeric attributes must be plain decimal.**
+  `encoding/xml` formats `float64` with `%g`, so the unknown-accuracy sentinel
+  `9999999.0` went on the wire as `ce="9.999999e+06"`. CoT consumers expect a
+  decimal literal and a client that fails to parse the attribute may drop the
+  whole event. `cot.Num` marshals via `strconv.FormatFloat(v, 'f', -1, 64)` and
+  unmarshals either form. Every numeric CoT attribute uses it.
+
+## Go core — internal/cot (2026-12-08)
+
+`FromFix` refuses rather than guesses, which is the whole design. An invalid,
+undated or stale fix returns `ErrNotPublishable`; there is no code path that
+produces an event at 0,0.
+
+| situation | what goes on the wire |
+|---|---|
+| no EPH/EPV from the provider (always, for NMEA — D5) | `ce`/`le` = `9999999.0` |
+| no usable altitude | `hae` = `9999999.0`, never `0` |
+| stationary (speed valid, course absent) | no `<track>` element at all |
+| moving | `<track speed course>` |
+
+Defaults: type `a-f-G-E-S` (from openmanetd's GPS position event — still
+unvalidated against real ATAK, SPEC §8), how `m-g`, stale 1 minute. `takv`
+reports `router-cot` honestly rather than impersonating an ATAK EUD.
+
+### 🔴 Tests caught a wire-format bug that reading the code did not
+See D8. The struct looked right, `go vet` was clean, and the value was
+correct — `9999999` — but its *rendering* was wrong. A unit test that asserted
+on the marshalled bytes, rather than on the struct fields, is the only thing
+that would have found it short of a live ATAK test.
+
+**Lesson: assert on the serialized output, not just the object graph.** Same
+family of mistake as the fixture-ordering bug above: both passed every test
+that only examined the layer the code was written at.
 
 ## Open items
-- [ ] Apply D1/D2, restore routing, confirm NTP sync.
-- [ ] `apk add kmod-usb-acm` → expect `/dev/ttyACM0`; use a
-      `/dev/serial/by-id/` path, never the bare node.
-- [ ] Decide gpsd vs direct NMEA read vs ugps on this image.
+- [x] Apply D1/D2, restore routing, confirm NTP sync.
+- [x] `apk add kmod-usb-acm` → `/dev/ttyACM0` confirmed. 🔴 `/dev/serial/by-id/`
+      **does not exist on OpenWrt** (no udev); `internal/gnss/nmea` resolves the
+      device through sysfs instead.
+- [ ] Decide gpsd vs direct NMEA read vs ugps on this image. Direct NMEA is
+      working; gpsd remains attractive for honest `eph`/`epv` (D5).
 - [ ] Confirm the u-blox 7 actually achieves a fix indoors at Jess's; may need
       the antenna near a window.
+- [ ] Validate `a-f-G-E-S` and the XML-vs-protobuf default against real ATAK
+      (SPEC §8). Record the ATAK version tested.
