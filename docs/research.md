@@ -531,3 +531,65 @@ lost. Pinned by `TestNumericAttributesAreTrimmed`.
 **Lesson: read your own traffic.** Both unit tests and the end-to-end test
 passed while this was going out. Nothing asserted on the *shape* of a number,
 only on its value, and the hexdump is where it became obvious.
+
+## 📦 Packaging on hardware (2026-12-09)
+
+Installed via `scripts/install.sh` onto the live GL-MT3000 and started through the
+procd init script. Service reached `running`, published within 2 s of opening the
+receiver, UID persisted to `/etc/router-cot/uid`.
+
+### 🔴 Everything was logged at error severity
+
+First packaged run:
+
+```
+daemon.err router-cot[8046]: first event published: ... sent=[br-lan]
+```
+
+procd maps a service's **stdout to `daemon.info` and stderr to `daemon.err`**. Go's
+default `log` package writes to stderr, so every routine heartbeat landed at error
+severity. `logread -p err` -- the first filter anyone reaches for when something
+is broken -- returned nothing but healthy output.
+
+Split into two loggers: `logger` (stdout, routine) and `errLog` (stderr, faults).
+`note()` now takes the stream as an argument, because the distinction is
+per-call-site rather than per-category: a *withheld* fix is normal while the
+receiver searches for satellites, a *send* failure is not.
+
+Verified on the router after redeploy: startup lines `daemon.info`, no `daemon.err`.
+
+### ⚠️ ProxyJump authenticates from the local machine
+
+`ssh -J m2uehlair root@10.73.0.1` failed where the nested
+`ssh m2uehlair "ssh root@10.73.0.1"` had been working all session. ProxyJump
+forwards the TCP connection but performs authentication **from the originating
+host**, and the router's key was on the jump host, not on the Mac. The symptom
+reads as the router rejecting you. Resolved by appending the Mac's public key to
+the router's `/etc/dropbear/authorized_keys` (append-only; no other config touched).
+Documented in `packaging/openwrt/README.md`.
+
+### Two preservation mechanisms, not one
+
+The UID file needs both, because they fire on different events:
+
+- `conffiles` in the Makefile -> survives a **package upgrade**.
+- `/lib/upgrade/keep.d/router-cot` -> survives a **sysupgrade**, which rebuilds the
+  rootfs. Sysupgrade keeps `/etc/config/*` automatically but knows nothing about
+  `/etc/router-cot/uid`.
+
+Getting this wrong is not cosmetic: a new UID makes every ATAK client draw a
+second marker and hold the orphan until it goes stale.
+
+### Observed: UID changed when the uid-file path changed
+
+The bench runs used `-uid-file /tmp/router-cot-uid`; the service uses
+`/etc/router-cot/uid`. Identity moved from `d21a662a` to `ebb77e1c` as designed,
+but it is a reminder that the UID is a property of the *file path*, and that
+the `/tmp` default would have minted a new identity on every reboot.
+
+### Service ships disabled
+
+`option enabled '0'` plus a postinst notice. Installing a package should not
+start broadcasting the operator's position; that is a deliberate act. The init
+script also refuses to start with no `interface` and no `auto_interfaces`, logging
+the reason, mirroring the daemon's own refusal.

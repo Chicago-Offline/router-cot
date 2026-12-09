@@ -71,23 +71,31 @@ func cmdServe(args []string) int {
 	dryRun := fs.Bool("dry-run", false, "print the CoT XML instead of transmitting")
 	_ = fs.Parse(args)
 
-	logger := log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
+	// Two streams, because procd maps them to syslog severities: stdout
+	// becomes daemon.info, stderr becomes daemon.err. With everything on
+	// stderr the first packaged run logged "first event published" at error
+	// severity, so 'logread -p err' -- the one filter an operator reaches
+	// for when something is broken -- returned nothing but healthy
+	// heartbeats. Routine progress goes to stdout; only genuine faults go
+	// to stderr.
+	logger := log.New(os.Stdout, "", log.LstdFlags|log.LUTC)
+	errLog := log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
 
 	if *interval <= 0 {
-		logger.Print("error: -interval must be positive")
+		errLog.Print("error: -interval must be positive")
 		return 2
 	}
 	// A marker that goes stale before the next update blinks out of ATAK
 	// between transmissions. Catch it here rather than in the field.
 	if *stale <= *interval {
-		logger.Printf("error: -stale (%s) must exceed -interval (%s), or the marker expires between updates", *stale, *interval)
+		errLog.Printf("error: -stale (%s) must exceed -interval (%s), or the marker expires between updates", *stale, *interval)
 		return 2
 	}
 
 	uid, err := identity.Load(*uidFile)
 	if err != nil {
-		logger.Printf("error: %v", err)
-		logger.Print("hint: 'router-cot uid -reset' mints a new identity; do that only on purpose, every ATAK that saw the old UID keeps that marker until it goes stale")
+		errLog.Printf("error: %v", err)
+		errLog.Print("hint: 'router-cot uid -reset' mints a new identity; do that only on purpose, every ATAK that saw the old UID keeps that marker until it goes stale")
 		return 1
 	}
 
@@ -127,16 +135,16 @@ func cmdServe(args []string) int {
 			Logf:              logger.Printf,
 		})
 		if err != nil {
-			logger.Printf("error: %v", err)
+			errLog.Printf("error: %v", err)
 			if err == transport.ErrNoDestinations {
-				logger.Print("hint: pass -interface br-lan (there is no default; an unpinned multicast send leaves by the WAN)")
+				errLog.Print("hint: pass -interface br-lan (there is no default; an unpinned multicast send leaves by the WAN)")
 			}
 			return 2
 		}
 		defer sender.Close()
 
 		if *autoIfaces {
-			logger.Print("WARNING: -auto-interfaces includes the WAN; position data may leave the local network")
+			errLog.Print("WARNING: -auto-interfaces includes the WAN; position data may leave the local network")
 		}
 	}
 
@@ -157,6 +165,7 @@ func cmdServe(args []string) int {
 		cfg:      cfg,
 		sender:   sender,
 		logger:   logger,
+		errLog:   errLog,
 		interval: *interval,
 		maxAge:   *maxAge,
 		dryRun:   *dryRun,
@@ -170,7 +179,7 @@ func cmdServe(args []string) int {
 	err = reader.Run(ctx, p.onFix)
 	p.summary()
 	if err != nil && ctx.Err() == nil {
-		logger.Printf("gnss reader stopped: %v", err)
+		errLog.Printf("gnss reader stopped: %v", err)
 		return 1
 	}
 	logger.Print("shutdown")
@@ -181,7 +190,8 @@ func cmdServe(args []string) int {
 type publisher struct {
 	cfg      cot.Config
 	sender   *transport.Sender
-	logger   *log.Logger
+	logger   *log.Logger // routine progress -> stdout -> daemon.info
+	errLog   *log.Logger // genuine faults   -> stderr -> daemon.err
 	interval time.Duration
 	maxAge   time.Duration
 	dryRun   bool
@@ -207,13 +217,13 @@ func (p *publisher) onFix(f gnss.Fix) {
 	ev, err := cot.FromFix(f, p.cfg, now, p.maxAge)
 	if err != nil {
 		p.skipped++
-		p.note("withheld", err.Error())
+		p.note(p.logger, "withheld", err.Error())
 		return
 	}
 	payload, err := ev.Marshal()
 	if err != nil {
 		p.failed++
-		p.logger.Printf("marshal: %v", err)
+		p.errLog.Printf("marshal: %v", err)
 		return
 	}
 
@@ -227,20 +237,20 @@ func (p *publisher) onFix(f gnss.Fix) {
 	res, err := p.sender.Send(payload)
 	if err != nil {
 		p.failed++
-		p.note("send", err.Error())
+		p.note(p.errLog, "send", err.Error())
 		return
 	}
 	p.lastSent = now
 	p.sent++
 	if len(res.Failed) > 0 {
-		p.note("partial", "partial delivery: "+res.String())
+		p.note(p.errLog, "partial", "partial delivery: "+res.String())
 	}
 	if p.sent == 1 {
 		p.logger.Printf("first event published: %s (%d bytes, %s)", ev.UID, len(payload), res)
 	}
 }
 
-// note logs a reason once and then counts repeats, so a receiver that has
+// note logs a reason once to out and then counts repeats, so a receiver that has
 // been searching for satellites for an hour does not fill the log with one
 // identical line per second.
 //
@@ -249,17 +259,17 @@ func (p *publisher) onFix(f gnss.Fix) {
 // produced a different string and the suppression never fired: thirteen
 // copies of one failure in fourteen seconds on the first hardware run. Text
 // that varies per occurrence is exactly the text you most want collapsed.
-func (p *publisher) note(key, why string) {
+func (p *publisher) note(out *log.Logger, key, why string) {
 	if key == p.lastKey {
 		p.whyRepeat++
 		if p.whyRepeat%60 != 0 {
 			return
 		}
-		p.logger.Printf("%s (still failing, %d occurrences; latest: %s)", key, p.whyRepeat, why)
+		out.Printf("%s (still failing, %d occurrences; latest: %s)", key, p.whyRepeat, why)
 		return
 	}
 	p.lastKey, p.whyRepeat = key, 1
-	p.logger.Print(why)
+	out.Print(why)
 }
 
 func (p *publisher) summary() {

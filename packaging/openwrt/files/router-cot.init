@@ -1,0 +1,129 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: MIT
+#
+# procd init script for router-cot.
+#
+# Design note (docs/research.md, D9): the daemon has no UCI parser. This
+# script is the only thing that reads /etc/config/router-cot, and it
+# translates that config into flags. Keeping UCI out of the binary means the
+# binary stays testable on a laptop and portable off OpenWrt.
+
+USE_PROCD=1
+
+# Start after the network so br-lan exists before a socket is pinned to it.
+START=95
+STOP=10
+
+PROG=/usr/bin/router-cot
+NAME=router-cot
+
+# _opt <flag> <uci-option> -- append "-flag value" when the option is set.
+_opt() {
+	local val
+	config_get val main "$2"
+	[ -n "$val" ] && procd_append_param command "-$1" "$val"
+	return 0
+}
+
+# _flag <flag> <uci-option> -- append a bare "-flag" when the option is true.
+_flag() {
+	local val
+	config_get_bool val main "$2" 0
+	[ "$val" = 1 ] && procd_append_param command "-$1"
+	return 0
+}
+
+# _multi <flag> <uci-option> -- repeat "-flag value" for each value.
+#
+# Deliberately reads with config_get instead of config_list_foreach so that
+# both spellings work:
+#   list interface 'br-lan'
+#   option interface 'br-lan phy0-ap0'
+# The unquoted expansion is the point; interface names cannot contain spaces.
+_multi() {
+	local val item
+	config_get val main "$2"
+	for item in $val; do
+		procd_append_param command "-$1" "$item"
+	done
+	return 0
+}
+
+start_service() {
+	config_load "$NAME"
+
+	local enabled
+	config_get_bool enabled main enabled 0
+	if [ "$enabled" != 1 ]; then
+		logger -t "$NAME" -p daemon.notice "not starting: option enabled is 0 in /etc/config/router-cot"
+		return 0
+	fi
+
+	# Refuse to guess an egress interface. An unpinned multicast send leaves
+	# by the default route, which on a travel router is the WAN uplink: the
+	# daemon would publish the operator position upstream. The binary refuses
+	# as well; failing here only makes the reason visible in the log.
+	local ifaces auto
+	config_get ifaces main interface
+	config_get_bool auto main auto_interfaces 0
+	if [ -z "$ifaces" ] && [ "$auto" != 1 ]; then
+		logger -t "$NAME" -p daemon.err "refusing to start: set option interface (e.g. br-lan) in /etc/config/router-cot"
+		return 1
+	fi
+
+	local uidfile
+	config_get uidfile main uid_file /etc/router-cot/uid
+	mkdir -p "$(dirname "$uidfile")"
+
+	procd_open_instance
+	procd_set_param command "$PROG" serve
+
+	_opt device device
+	_opt usb-id usb_id
+	_opt usb-serial usb_serial
+
+	_multi interface interface
+	_multi exclude-interface exclude_interface
+	_multi unicast unicast
+	_flag auto-interfaces auto_interfaces
+	_flag loopback loopback
+	_opt group group
+	_opt port port
+	_opt ttl ttl
+
+	procd_append_param command -uid-file "$uidfile"
+	_opt callsign callsign
+	_opt type type
+	_opt how how
+	_opt remarks remarks
+
+	_opt interval interval
+	_opt stale stale
+	_opt max-age max_age
+
+	# retry 0 = never stop retrying. A USB receiver can be unplugged for a
+	# while without that being a reason to give up on the service.
+	procd_set_param respawn 3600 5 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param pidfile "/var/run/$NAME.pid"
+
+	# Re-exec when a pinned interface is recreated. The multicast socket is
+	# bound to an interface index, which does not survive br-lan being torn
+	# down and rebuilt by a config change.
+	local item
+	for item in $ifaces; do
+		procd_append_param netdev "$item"
+	done
+
+	procd_close_instance
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "$NAME"
+}
