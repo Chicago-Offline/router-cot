@@ -1,21 +1,192 @@
 # router-cot
 
-Standalone OpenWrt service: USB GNSS → Cursor-on-Target, published to ATAK over
-serverless UDP multicast. No internet, no TAK server, no ATAK plugin.
+Standalone OpenWrt service: a USB GNSS receiver (or a typed-in fixed coordinate)
+becomes a Cursor-on-Target position, published to ATAK over serverless UDP
+multicast.
 
-**Initial hardware target:** GL.iNet GL-MT3000 Beryl AX (`mediatek/filogic`,
-profile `glinet_gl-mt3000`, `aarch64_cortex-a53`).
+**No internet. No TAK server. No ATAK plugin.** Plain CoT 2.0 XML on the ATAK
+mesh SA group is enough — validated on hardware against ATAK-CIV on a Samsung
+Galaxy Tab Active3.
 
-- **Resuming work? Start with [`HANDOFF.md`](HANDOFF.md).**
-- Full specification: [`docs/SPEC.md`](docs/SPEC.md)
-- Research & prior-art notes: [`docs/research.md`](docs/research.md)
-- Agent/contributor guidance: [`AGENTS.md`](AGENTS.md)
+**Hardware target:** GL.iNet GL-MT3000 "Beryl AX" (`mediatek/filogic`, profile
+`glinet_gl-mt3000`, `aarch64_cortex-a53`), OpenWrt 25.12. Nothing in the code is
+specific to that box; it is just what it was built and tested on.
+
+- Full specification and design decisions: [`docs/SPEC.md`](docs/SPEC.md)
+- Prior-art and protocol research: [`docs/research.md`](docs/research.md)
+- Contributor / agent guidance: [`AGENTS.md`](AGENTS.md)
+- Resuming in-flight work: [`HANDOFF.md`](HANDOFF.md)
 
 ## Status
 
-Pre-MVP. Spec and research phase. Nothing here runs yet.
+Working and deployed. The service runs under procd, publishes on a timer, and
+has a LuCI configuration page. Open items are tracked in
+[`HANDOFF.md`](HANDOFF.md) — notably unicast delivery has not been exercised on
+hardware, and the only reporting strategy is fixed-interval.
+
+## How it works
+
+```
+ USB GNSS (NMEA)  ─┐
+                   ├─→  gnss.Fix  ─→  CoT 2.0 XML  ─→  UDP 239.2.3.1:6969 (TTL 1)  ─→  ATAK
+ fixed lat/lon    ─┘                                    pinned to a named interface
+```
+
+One CoT `<event>` per interval carrying the router's position, a persistent UID,
+a callsign and a `<detail>` block. ATAK draws it as a marker and expires it
+after the `stale` time.
+
+The daemon has **no UCI parser**. `/etc/init.d/router-cot` reads
+`/etc/config/router-cot` and translates it into command-line flags. A new UCI
+option without a matching line in the init script does nothing.
+
+## Install
+
+### From this repo, over ssh (bench work)
+
+Cross-compiles on your machine and pushes the same files the package would
+install. No buildroot needed.
+
+```sh
+scripts/install.sh -H root@192.168.8.1        # install, leave stopped
+scripts/install.sh -H root@192.168.8.1 -s     # install, enable and start
+scripts/install.sh -H root@192.168.8.1 -n     # dry run
+SSH_OPTS="-J jumphost" scripts/install.sh -H root@10.73.0.1
+```
+
+It probes the router's `uname -m`, maps it to a `GOARCH` (including
+`GOMIPS=softfloat` for mips), installs the LuCI app if LuCI is present, and
+**never overwrites an existing `/etc/config/router-cot`**. Remove it with
+`scripts/uninstall.sh -H <host>` (add `-p` to purge config and UID).
+
+### As an OpenWrt package
+
+See [`packaging/openwrt/README.md`](packaging/openwrt/README.md). The Makefile
+is format-agnostic — ipk on 24.10, apk on 25.12.
+
+## Configure
+
+Web UI: **LuCI → Services → Router CoT** (tabs: General, Position, Reporting,
+Network, Identity).
+
+Or edit `/etc/config/router-cot` and `/etc/init.d/router-cot restart`. The
+shipped file is annotated; the essentials:
+
+```
+config router-cot 'main'
+	option enabled '0'              # safety interlock — ships off
+	list   interface 'br-lan'       # REQUIRED, no default
+	option position_source 'gnss'   # or 'static'
+	option callsign ''              # defaults to hostname
+	option group '239.2.3.1'
+	option port '6969'
+	option ttl '1'
+	option interval '5s'
+	option stale '5m'               # MUST exceed interval
+	option max_age '1m'
+	option type 'a-f-G-E-S'
+	option how 'm-g'
+```
+
+Two things the service refuses to do:
+
+- **Start without an egress interface.** An unpinned multicast send leaves by
+  the default route, which on a travel router is the WAN uplink — the
+  operator's position would go upstream instead of to the local mesh. There is
+  deliberately no default and no auto-selection. `option auto_interfaces '1'`
+  exists, fans out over everything including the WAN, and is labelled as such.
+- **Start with `stale` ≤ `interval`.** The marker would expire between updates
+  and blink in and out on every client.
+
+The package also ships disabled. Installing it does not begin broadcasting your
+physical position.
+
+### Fixed position
+
+Set `position_source 'static'` and supply `lat`/`lon` (and optionally `hae`).
+A typed coordinate is a *human assertion*, not a measurement, so it is reported
+as one: `how=h-e`, `precisionlocation/@geopointsrc="USER"`, and `ce`/`le` are
+always the CoT unknown sentinel `9999999`. Accuracy is never asserted in static
+mode, and altitude is omitted entirely rather than guessed.
+
+GNSS fixes get `how=m-g` and `geopointsrc="GPS"`, with `ce`/`le` filled in only
+when the receiver actually reports them. EPH/EPV are **never** synthesized from
+DOP.
+
+## CLI
+
+```
+router-cot serve        publish CoT on a timer (the service entry point)
+router-cot devices      list candidate USB serial / NMEA receivers
+router-cot probe        read N fixes from a receiver and print them
+router-cot listen       join the group and dump what is on it
+router-cot interfaces   list multicast-capable interfaces
+router-cot uid          show or reset the persistent CoT UID
+router-cot version      build info
+```
+
+Each takes `-h`. The ones used most on a bench:
+
+```sh
+router-cot devices
+router-cot probe -usb-id 1546:01a7 -count 5
+router-cot serve -interface br-lan -dry-run        # print XML, transmit nothing
+router-cot listen -interface br-lan -timeout 30s
+```
+
+`serve -dry-run` is the fastest way to see exactly what would go on the wire.
+Note that a sender cannot see its own multicast unless `-loopback` is set, so an
+empty `listen` on the same host is not a fault.
+
+## Identity
+
+The CoT UID lives in `/etc/router-cot/uid`, is minted once, and is listed in
+`/lib/upgrade/keep.d/router-cot` so it survives sysupgrade. Changing it makes
+every client draw a new marker and keep the old one until it goes stale.
+
+## Logging
+
+procd maps stdout to `daemon.info` and stderr to `daemon.err`. Routine events
+(startup, first publish, a withheld fix recovering) go to stdout; only genuine
+faults go to stderr.
+
+```sh
+logread -e router-cot          # everything
+logread -p err -e router-cot   # only things that are actually wrong
+```
+
+If `logread -p err` is quiet, the service is healthy.
+
+## Time
+
+An OpenWrt router with no RTC boots in 1970, and a position stamped 1970
+arrives permanently stale. Receiver time is authoritative; `max_age` rejects a
+fix whose receiver time disagrees with the host clock in either direction, and
+static mode refuses to publish at all if the host clock has never been set.
+That catches an *unset* clock, not a *wrong* one — OpenWrt seeds from the
+firmware build date, which is undetectable.
+
+## Build and test
+
+```sh
+go build ./...
+go test ./...
+GOOS=linux GOARCH=arm64 go build -o router-cot ./cmd/router-cot
+```
+
+Pure standard library, no third-party dependencies.
+
+## Interop note
+
+ATAK accepts plain CoT 2.0 XML on the mesh SA group, which is what this
+publishes. ATAK itself *transmits* TAK Protocol v1 protobuf (`bf 01 bf`
+header). Both encodings coexist on the group. This only matters if a receive
+path is ever added — nothing here needs a protobuf encoder.
 
 ## License
 
-MIT intended. Final confirmation pending the upstream license review tracked in
-`docs/research.md` (no incompatible code may be vendored).
+MIT. See [`LICENSE`](LICENSE).
+
+`openmanetd` (GPL-3.0) and `dmr-cot` (GPL-3.0-or-later) were used as
+**clean-room reference only**: protocol facts were learned from them, no source
+was copied or vendored.
