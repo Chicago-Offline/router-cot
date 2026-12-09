@@ -31,6 +31,8 @@ func main() {
 		os.Exit(cmdUID(os.Args[2:]))
 	case "interfaces":
 		os.Exit(cmdInterfaces(os.Args[2:]))
+	case "listen":
+		os.Exit(cmdListen(os.Args[2:]))
 	case "version", "--version", "-version":
 		fmt.Println("router-cot", version)
 		os.Exit(0)
@@ -51,6 +53,7 @@ Subcommands:
   serve        publish CoT to ATAK until stopped
   devices      list USB serial devices and their USB identity
   probe        open a GNSS receiver and print decoded fixes
+  listen       join the CoT group and print what arrives (diagnostic)
   interfaces   list interfaces eligible for multicast egress
   uid          print this node's persistent CoT UID (-reset to mint a new one)
   version      print the build version
