@@ -304,6 +304,64 @@ tests including `cot_multicast_test.go`. There is also `internal/camera/cot.go`.
 Useful detail: **HAE is computed as MSL altitude + geoid separation**; CoT
 `le` maps to EPV and `ce` maps to EPH.
 
+## Go core — internal/gnss + internal/gnss/nmea (2026-12-08)
+
+First code. Builds static for `linux/arm64` (1.8 MB, CGO off), `go vet` clean,
+tests pass, and both subcommands were run **on the real GL-MT3000** against the
+live u-blox.
+
+```
+./rc devices
+/dev/ttyACM0  1546:01a7  u-blox AG - www.u-blox.com  u-blox 7 - GPS/GNSS Receiver  usb=1-1 serial=""
+
+./rc probe -usb-id 1546:01a7
+time=2026-12-09T03:12:14Z valid=true mode=3d quality=1 sats=8/11
+  alt      msl=193.00m geoid=-33.80m hae=159.20m
+  dop      pdop=2.54 hdop=1.22 vdop=2.22
+  motion   speed=0.29m/s course=unknown
+  accuracy eph=unknown epv=unknown
+  publishable=true (host clock skew 1s)
+```
+
+### Device identification — the `by-id` replacement
+`nmea.ListSerialDevices` walks `/sys/class/tty/tty{ACM,USB}*/device`, resolves
+the symlink to the USB *interface*, climbs to the parent USB *device*, and
+reads `idVendor`/`idProduct`/`manufacturer`/`product`/`serial`. No udev, no
+extra packages. `Selector` then picks by explicit path, USB id, or iSerial.
+With several unknown serial devices and no selector it **refuses to guess**,
+because opening the wrong port fights whatever else owns it (SPEC §6).
+
+### 🔴 Hardware caught a bug the fixtures hid
+The parser first emitted a fix as soon as an epoch had both GGA and RMC. Tests
+passed. On the router, `mode` and PDOP/VDOP came back `unknown` every epoch.
+
+Cause: **the u-blox emits RMC, VTG, GGA, GSA, GSV, GLL** — GGA+RMC are both in
+hand *before* GSA arrives, so the eager emit fired early and threw GSA away.
+The fixtures had been written GGA-first, so they never reproduced it.
+
+Fixed by emitting only on epoch change (or `Flush`), costing 1 s of latency,
+and the fixtures are now ordered exactly as the receiver emits. A regression
+test, `TestParserCapturesGSAInReceiverOrder`, pins it.
+
+**Lesson worth keeping: fixture order is part of the fixture.** Synthesising
+NMEA in "logical" order tests a receiver that does not exist. SPEC §15's
+insistence on physical testing earned its place within an hour of first code.
+
+### Decisions
+- **D5 (2026-12-08) — never synthesise EPH/EPV from DOP.** CoT wants `ce`/`le`
+  in metres; raw NMEA gives only unitless DOP. Converting needs an assumed
+  UERE, which is an invented number dressed as an accuracy figure, and SPEC §6
+  forbids fabricating accuracy. So `Fix.EPH`/`EPV` stay invalid for the NMEA
+  provider and we will emit the CoT unknown sentinel `9999999.0` rather than a
+  flattering guess. gpsd *does* report `eph`/`epv`; if we add that provider the
+  values become real and the fields populate honestly. DOP is carried
+  separately so operators can still judge geometry.
+- **D6 (2026-12-08) — receiver time is authoritative, not host time.**
+  `Fix.Time` comes from RMC date + time-of-day. GGA alone cannot produce a UTC
+  instant because it has no date, which is the other reason epochs are paired.
+  `Fix.Publishable` requires `TimeValid` and rejects fixes skewed in *either*
+  direction, since a pre-NTP router clock is wrong by weeks.
+
 ## Decisions
 - **D1 (2026-12-08) — AP SSID `chioff-mesh`, open for now.** Not `openmanet`;
   see above. Open network is a deliberate temporary bench choice, NOT a shipping
