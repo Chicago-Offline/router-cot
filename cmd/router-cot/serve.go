@@ -191,7 +191,7 @@ type publisher struct {
 	sent      int
 	skipped   int
 	failed    int
-	lastWhy   string
+	lastKey   string
 	whyRepeat int
 }
 
@@ -207,7 +207,7 @@ func (p *publisher) onFix(f gnss.Fix) {
 	ev, err := cot.FromFix(f, p.cfg, now, p.maxAge)
 	if err != nil {
 		p.skipped++
-		p.note(err.Error())
+		p.note("withheld", err.Error())
 		return
 	}
 	payload, err := ev.Marshal()
@@ -227,13 +227,13 @@ func (p *publisher) onFix(f gnss.Fix) {
 	res, err := p.sender.Send(payload)
 	if err != nil {
 		p.failed++
-		p.note(err.Error())
+		p.note("send", err.Error())
 		return
 	}
 	p.lastSent = now
 	p.sent++
 	if len(res.Failed) > 0 {
-		p.note("partial delivery: " + res.String())
+		p.note("partial", "partial delivery: "+res.String())
 	}
 	if p.sent == 1 {
 		p.logger.Printf("first event published: %s (%d bytes, %s)", ev.UID, len(payload), res)
@@ -243,16 +243,22 @@ func (p *publisher) onFix(f gnss.Fix) {
 // note logs a reason once and then counts repeats, so a receiver that has
 // been searching for satellites for an hour does not fill the log with one
 // identical line per second.
-func (p *publisher) note(why string) {
-	if why == p.lastWhy {
+//
+// 🔴 Deduplication is keyed on a caller-supplied category, not on the message
+// text. Socket errors embed the ephemeral source port, so every retry
+// produced a different string and the suppression never fired: thirteen
+// copies of one failure in fourteen seconds on the first hardware run. Text
+// that varies per occurrence is exactly the text you most want collapsed.
+func (p *publisher) note(key, why string) {
+	if key == p.lastKey {
 		p.whyRepeat++
 		if p.whyRepeat%60 != 0 {
 			return
 		}
-		p.logger.Printf("%s (still, %d times)", why, p.whyRepeat)
+		p.logger.Printf("%s (still failing, %d occurrences; latest: %s)", key, p.whyRepeat, why)
 		return
 	}
-	p.lastWhy, p.whyRepeat = why, 1
+	p.lastKey, p.whyRepeat = key, 1
 	p.logger.Print(why)
 }
 

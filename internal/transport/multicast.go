@@ -361,8 +361,17 @@ func interfaceIPv4(ifi net.Interface) (net.IP, error) {
 // dialPinned opens a UDP socket whose multicast egress is fixed to one
 // interface via IP_MULTICAST_IF.
 //
-// The option is set before the socket is connected, so there is no window in
-// which a datagram could leave by the routing table's choice.
+// The socket options are applied from net.Dialer.Control, which the runtime
+// calls after the socket exists but before bind and connect. That ordering is
+// the whole trick: connect() performs a route lookup, so IP_MULTICAST_IF has
+// to be in place first or the kernel resolves the group through the unicast
+// table and the datagram leaves by the wrong interface.
+//
+// 🔴 The obvious implementation — ListenUDP to reserve a source address, set
+// the options, then DialUDP using that same local address — fails on Linux
+// with EADDRINUSE, because the listening socket still holds the port. It
+// happened to work on darwin, so only the GL-MT3000 found it. Do not
+// reintroduce the two-socket version.
 func dialPinned(name string, group *net.UDPAddr, ttl int, loopback bool) (*net.UDPConn, error) {
 	ifi, err := net.InterfaceByName(name)
 	if err != nil {
@@ -376,44 +385,31 @@ func dialPinned(name string, group *net.UDPAddr, ttl int, loopback bool) (*net.U
 		return nil, err
 	}
 
-	// Bind the source address too. IP_MULTICAST_IF is what actually
-	// selects egress, but a matching source address keeps the datagram's
-	// src field consistent with the interface it leaves by, which is what
-	// a receiver uses to decide who to answer.
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: src, Port: 0})
-	if err != nil {
-		return nil, fmt.Errorf("transport: bind %s on %s: %w", src, name, err)
+	d := net.Dialer{
+		// Bind the source address too. IP_MULTICAST_IF is what selects
+		// egress, but a matching source address keeps the datagram's src
+		// field consistent with the interface it left by, which is what a
+		// receiver uses to decide who to answer.
+		LocalAddr: &net.UDPAddr{IP: src, Port: 0},
+		Control: func(_, _ string, c syscall.RawConn) error {
+			return setMulticastOptions(c, src, ttl, loopback)
+		},
 	}
 
-	if err := setMulticastOptions(conn, src, ttl, loopback); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("transport: %s: %w", name, err)
-	}
-
-	// Connect so Write can be used and so ICMP errors are reported back.
-	raw, err := net.DialUDP("udp4", conn.LocalAddr().(*net.UDPAddr), group)
+	conn, err := d.Dial("udp4", group.String())
 	if err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("transport: dial %s via %s: %w", group, name, err)
+		return nil, fmt.Errorf("transport: dial %s via %s (src %s): %w", group, name, src, err)
 	}
-	// The listening socket was only a vehicle for the bind; the dialed one
-	// must carry the options, so set them again on the real socket.
-	if err := setMulticastOptions(raw, src, ttl, loopback); err != nil {
-		raw.Close()
+	udp, ok := conn.(*net.UDPConn)
+	if !ok {
 		conn.Close()
-		return nil, fmt.Errorf("transport: %s: %w", name, err)
+		return nil, fmt.Errorf("transport: dial %s via %s returned %T, want *net.UDPConn", group, name, conn)
 	}
-	conn.Close()
-	return raw, nil
+	return udp, nil
 }
 
-// setMulticastOptions applies IP_MULTICAST_IF, _TTL and _LOOP to conn.
-func setMulticastOptions(conn *net.UDPConn, src net.IP, ttl int, loopback bool) error {
-	rc, err := conn.SyscallConn()
-	if err != nil {
-		return fmt.Errorf("raw socket: %w", err)
-	}
-
+// setMulticastOptions applies IP_MULTICAST_IF, _TTL and _LOOP to a raw socket.
+func setMulticastOptions(rc syscall.RawConn, src net.IP, ttl int, loopback bool) error {
 	var ip4 [4]byte
 	copy(ip4[:], src.To4())
 

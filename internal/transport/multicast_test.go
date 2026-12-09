@@ -270,9 +270,14 @@ func TestMulticastRoundTrip(t *testing.T) {
 		}
 		defer s.Close()
 
+		// 🔴 A dial failure here is OUR bug, not an unavailable host
+		// feature, so it fails the test. The previous version logged and
+		// continued, which is how an EADDRINUSE in dialPinned reached the
+		// GL-MT3000 with a green test suite behind it.
 		want := []byte("<event uid=\"mcast-test\"/>")
-		if res, err := s.Send(want); err != nil {
-			t.Logf("send on %s: %v (%s)", name, err, res)
+		res, err := s.Send(want)
+		if err != nil {
+			t.Errorf("pinned send on %s failed: %v (%s)", name, err, res)
 			continue
 		}
 
