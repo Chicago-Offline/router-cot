@@ -1,4 +1,6 @@
 # Preserved across sysupgrade. /etc/config/* is kept automatically, but the
 # CoT UID lives outside it: losing the UID makes every ATAK client draw a new
-# marker and hold the old one until it goes stale.
-/etc/router-cot/uid
+# marker and hold the old one until it goes stale. TAK server certificates
+# (.p12 bundles) are kept in the same directory, so the whole directory is
+# listed rather than the one file.
+/etc/router-cot/

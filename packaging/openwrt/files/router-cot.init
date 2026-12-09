@@ -145,6 +145,27 @@ start_service() {
 	_opt min-sats min_sats
 	_boolopt require-3d require_3d 1
 
+	# Upstream TAK server. Passwords travel in the environment rather than
+	# on the command line, where 'ps' would show them to any local user.
+	local takserver
+	config_get takserver main tak_server
+	if [ -n "$takserver" ]; then
+		_opt tak-server tak_server
+		_opt tak-protocol tak_protocol
+		_opt tak-p12 tak_p12
+		_opt tak-cert tak_cert
+		_opt tak-key tak_key
+		_opt tak-ca tak_ca
+		_opt tak-truststore tak_truststore
+		_opt tak-verify tak_verify
+
+		local p12pw tspw
+		config_get p12pw main tak_p12_password
+		config_get tspw main tak_truststore_password
+		[ -n "$p12pw" ] && procd_append_param env ROUTER_COT_TAK_P12_PASSWORD="$p12pw"
+		[ -n "$tspw" ] && procd_append_param env ROUTER_COT_TAK_TRUSTSTORE_PASSWORD="$tspw"
+	fi
+
 	# retry 0 = never stop retrying. A USB receiver can be unplugged for a
 	# while without that being a reason to give up on the service.
 	procd_set_param respawn 3600 5 0

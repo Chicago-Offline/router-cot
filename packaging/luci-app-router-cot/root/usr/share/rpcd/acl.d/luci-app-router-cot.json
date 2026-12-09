@@ -9,6 +9,14 @@
         "service": [
           "list"
         ]
+      },
+      "file": {
+        "/etc/router-cot": [
+          "list"
+        ],
+        "/etc/router-cot/*": [
+          "list"
+        ]
       }
     },
     "write": {
@@ -18,6 +26,14 @@
       "ubus": {
         "service": [
           "event"
+        ]
+      },
+      "cgi-io": [
+        "upload"
+      ],
+      "file": {
+        "/etc/router-cot/*": [
+          "write"
         ]
       }
     }

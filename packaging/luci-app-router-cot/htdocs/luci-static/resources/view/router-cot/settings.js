@@ -100,6 +100,7 @@ return view.extend({
 		s.tab('position', _('Position'));
 		s.tab('reporting', _('Reporting'));
 		s.tab('network', _('Network'));
+		s.tab('takserver', _('TAK server'));
 		s.tab('identity', _('Identity'));
 
 		/* ---------------- General ---------------- */
@@ -126,7 +127,7 @@ return view.extend({
 		o.value('gnss', _('GNSS receiver'));
 		o.value('static', _('Fixed coordinates'));
 		o.default = 'gnss';
-		o.description = _('A fixed position is reported as how=h-e (human entered) rather than h-e\u2019s GPS counterpart, so clients can tell an asserted position from a measured one.');
+		o.description = _('A fixed position is reported as how=h-e (human entered) rather than m-g (machine, GPS), so clients can tell an asserted position from a measured one.');
 
 		o = s.taboption('position', form.Value, 'usb_id', _('USB id'),
 			_('Select the receiver by USB vendor:product, e.g. 1546:01a7. Preferred over a device path: it survives the receiver moving between /dev/ttyACM0 and /dev/ttyACM1.'));
@@ -322,6 +323,86 @@ return view.extend({
 
 		o = s.taboption('network', form.Flag, 'loopback', _('Multicast loopback'),
 			_('Let listeners running on this router see our own traffic. Off in normal use.'));
+
+		/* ---------------- TAK server ---------------- */
+
+		o = s.taboption('takserver', form.Value, 'tak_server', _('Server'),
+			_('host:port of a TAK server to stream events to, in addition to the local network. Leave empty to disable. This is the one destination that is meant to leave the local network: the connection is routed normally, which on a travel router means the WAN uplink. Only the latest event is held while the link is down; nothing is queued or replayed.'));
+		o.placeholder = 'takserver.example.com:8089';
+		o.validate = function(section_id, value) {
+			if (value === '' || value === null) return true;
+			if (!/^(\[[0-9a-fA-F:]+\]|[^\s:\[\]]+):([0-9]{1,5})$/.test(value))
+				return _('Expected host:port, for example takserver.example.com:8089');
+			var port = parseInt(value.replace(/^.*:/, ''), 10);
+			if (port < 1 || port > 65535) return _('Port out of range');
+			return true;
+		};
+
+		o = s.taboption('takserver', form.ListValue, 'tak_protocol', _('Transport'));
+		o.value('tls', _('TLS with client certificate (port 8089 style)'));
+		o.value('tcp', _('Plain TCP, no encryption or authentication (port 8087 style)'));
+		o.default = 'tls';
+		o.depends({ 'tak_server': /./ });
+		o.description = _('Plain TCP sends the position in cleartext and cannot tell whether it reached the right server. Use it on a trusted network or for a bench test only.');
+
+		o = s.taboption('takserver', form.FileUpload, 'tak_p12', _('Client certificate (.p12)'),
+			_('The PKCS#12 bundle the TAK server issued for this node. Uploaded files are kept in /etc/router-cot, which survives sysupgrade.'));
+		o.root_directory = '/etc/router-cot';
+		o.enable_remove = false;
+		o.depends('tak_protocol', 'tls');
+		o.validate = function(section_id, value) {
+			var certOpt = this.map.lookupOption('tak_cert', section_id);
+			var cert = certOpt ? certOpt[0].formvalue(section_id) : '';
+			if (value && cert)
+				return _('Give either a .p12 bundle or a PEM certificate and key, not both.');
+			return true;
+		};
+
+		o = s.taboption('takserver', form.Value, 'tak_p12_password', _('.p12 password'),
+			_('Stored in /etc/config/router-cot and handed to the daemon through its environment, not its command line. TAK\u2019s conventional default is atakatak.'));
+		o.password = true;
+		o.depends('tak_protocol', 'tls');
+
+		o = s.taboption('takserver', form.Value, 'tak_cert', _('PEM certificate (alternative to .p12)'),
+			_('Path to a PEM client certificate. Needs the key below. Leave empty when using a .p12.'));
+		o.placeholder = '/etc/router-cot/client.pem';
+		o.depends('tak_protocol', 'tls');
+		o.validate = function(section_id, value) {
+			var keyOpt = this.map.lookupOption('tak_key', section_id);
+			var key = keyOpt ? keyOpt[0].formvalue(section_id) : '';
+			if ((value && !key) || (!value && key))
+				return _('A PEM identity needs both the certificate and the key.');
+			return true;
+		};
+
+		o = s.taboption('takserver', form.Value, 'tak_key', _('PEM private key'));
+		o.placeholder = '/etc/router-cot/client.key';
+		o.depends('tak_protocol', 'tls');
+
+		o = s.taboption('takserver', form.FileUpload, 'tak_truststore', _('Server trust store (.p12)'),
+			_('The server\u2019s truststore-root.p12. Optional if the client .p12 already carries the CA chain, which an enrolment bundle usually does. A TAK server\u2019s private CA is not in the system roots.'));
+		o.root_directory = '/etc/router-cot';
+		o.enable_remove = false;
+		o.depends('tak_protocol', 'tls');
+
+		o = s.taboption('takserver', form.Value, 'tak_truststore_password', _('Trust store password'),
+			_('Leave empty to reuse the .p12 password.'));
+		o.password = true;
+		o.depends({ 'tak_protocol': 'tls', 'tak_truststore': /./ });
+
+		o = s.taboption('takserver', form.FileUpload, 'tak_ca', _('CA bundle (PEM, alternative to trust store)'),
+			_('A PEM CA file. Takes precedence over the trust store when both are set. Convert a trust store with: openssl pkcs12 -in truststore-root.p12 -nokeys -out ca.pem'));
+		o.root_directory = '/etc/router-cot';
+		o.enable_remove = false;
+		o.depends('tak_protocol', 'tls');
+
+		o = s.taboption('takserver', form.ListValue, 'tak_verify', _('Server certificate check'));
+		o.value('full', _('Full: trusted CA and matching hostname'));
+		o.value('chain', _('Chain only: trusted CA, hostname ignored'));
+		o.value('none', _('None: do not authenticate the server'));
+		o.default = 'full';
+		o.depends('tak_protocol', 'tls');
+		o.description = _('TAK servers are routinely issued certificates whose name does not match the address clients dial; \u201cchain only\u201d is the usual fix and still rejects anything the trusted CA did not issue as a server certificate. \u201cNone\u201d lets anyone on the path read or alter the stream and is for bench work only.');
 
 		/* ---------------- Identity ---------------- */
 

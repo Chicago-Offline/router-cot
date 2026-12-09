@@ -673,3 +673,110 @@ is the only reader of `/etc/config/router-cot`.
 `published=111 withheld=40 failed=0` over the previous service run. The
 earlier 25 s `listen` that showed only tablet traffic was explained by
 `loopback '0'` — a sender cannot see its own multicast — not by a fault.
+
+## D11 — Upstream TAK server is an explicit, bounded, second destination (2026-12-09)
+
+Eric asked for reporting to a WAN TAK server (official TAK Server,
+`takserver.steintak.com`), with memory in mind. The design, and why:
+
+- **Opt-in only.** Nothing changes unless `tak_server` is set. The startup log
+  names the destination and says it is routed via the WAN. SPEC §15 "no WAN
+  location transmission by default" holds.
+- **Latest event only, never a queue.** `takserver.Client.Offer` replaces the
+  pending event; a down link costs one event's worth of memory however long
+  it lasts. A position is worthless once a newer one exists, and a backlog
+  replayed on reconnect would arrive stale. An event that passes its own CoT
+  stale time while waiting is dropped, not sent — the timestamps would still
+  be true, but a server receiving it would only push a dead marker.
+- **Never blocks the local publisher.** The server link runs on its own
+  goroutine behind a write deadline; `onFix` hands it bytes and moves on.
+  Local multicast still decides whether a fix "published"; the server only
+  counts on its own in server-only mode (no `interface`, which is now
+  permitted when `tak_server` is set — a fixed site with no local ATAK users).
+- **Inbound is drained and discarded.** A TAK server streams every other
+  client's CoT down the connection, starting with a `t-x-takp-v` protocol
+  negotiation we never answer, so the stream stays XML. Not reading would
+  fill the server's send buffer until it dropped us. 2 KiB buffer, nothing kept.
+- **XML, newline-framed.** Same bytes as the multicast datagram plus `\n`.
+  TAK Server's streaming input parses concatenated documents.
+
+### One dependency, chosen deliberately
+
+`software.sslmate.com/src/go-pkcs12` **v0.7.4**, BSD-3-Clause, MIT-compatible.
+TAK servers hand out `.p12` bundles and the Go standard library cannot read
+them; making every operator run `openssl pkcs12` first is a worse trade than
+one small audited dep. v0.8.0 requires Go 1.26, which an OpenWrt buildroot
+will not have for a while, so it is pinned to the last Go 1.19-floor release.
+Both decode the modern PBES2/AES bundles OpenSSL 3 writes and the legacy
+RC2/3DES ones older TAK tooling produced.
+
+`DecodeTrustStore` only accepts Java-style trust stores (cert bags tagged with
+the Oracle trust OID). TAK Server's `truststore-root.p12` is one. A cert-only
+`.p12` from plain `openssl pkcs12 -export -nokeys` is not, and the error now
+says to export it as PEM and use `tak_ca` instead.
+
+### Cost, measured
+
+Stripped `linux/arm64` binary: **3.0 MB → 5.2 MB** (+2.2 MB for `crypto/tls`,
+`crypto/x509` and the PKCS#12 decoder). Not measured yet on the router:
+resident memory with a live TLS session. Expect low single-digit MB over the
+current baseline; verify with `grep VmRSS /proc/$(pidof router-cot)/status`
+before and after enabling `tak_server`. 512 MB RAM / 256 MB NAND is not
+tight, but the number should be in this file, not assumed.
+
+### Verification modes, and why "chain" exists
+
+`tak_verify`:
+
+| mode | checks | when |
+|---|---|---|
+| `full` (default) | CA chain + hostname | server cert names what you dial |
+| `chain` | CA chain, hostname ignored | the TAK norm: cert CN is an internal name or IP |
+| `none` | nothing | bench only; warns on every start |
+
+`chain` is spelled in Go as `InsecureSkipVerify` + our own `VerifyConnection`,
+because Go's verifier couples chain and hostname. The line that matters there
+is `KeyUsages: serverAuth`: every enrolled ATAK user holds a certificate from
+the *same* CA, and without the key-usage check any of them could stand up a
+convincing fake server. `TestTLSChainRejectsClientCertPosingAsServer` pins it.
+
+Trust source precedence: `tak_ca` (PEM) → `tak_truststore` → CA chain embedded
+in the client `.p12` → system roots. Enrolment bundles usually embed the chain,
+so the common case needs only the one file and its password.
+
+### 🔴 TLS 1.3 reports a rejected client certificate *after* a successful write
+
+Found by the test suite, not by reading the code. Under TLS 1.3 the client's
+handshake completes before the server has judged the client certificate. A
+bad or missing certificate therefore arrives as a **read** error
+(`remote error: tls: certificate required`) moments after a `Write` that
+returned success. The first version counted that event as sent; the server
+never parsed it.
+
+Now any write on a connection that dies inside `shortLived` (10 s) is treated
+as unconfirmed and re-queued (unless something newer has arrived), so it is
+retried on the next connection rather than lost. The cost is an occasional
+duplicate when a healthy server happens to close early; a duplicate CoT event
+with the same UID and timestamps is idempotent, a lost one is a gap. The log
+line also carries a plain-language hint for the rejection, because
+`certificate required` at 3 a.m. does not say "wrong .p12".
+
+**Lesson: a successful `Write` on a TLS connection proves the bytes left,
+not that the peer accepted the session.**
+
+### Secrets handling
+
+The `.p12` password sits in `/etc/config/router-cot` like every other LuCI
+managed credential (PPPoE, Wi-Fi PSK). The init script passes it to the
+daemon via `procd ... env ROUTER_COT_TAK_P12_PASSWORD`, not on the command
+line, so `ps` does not show it. The LuCI field is a password input.
+
+### Not done (needs the real server)
+
+- Live test against `takserver.steintak.com:8089` with an issued `.p12`.
+  The TLS tests cover our side with a Go server; TAK Server's own
+  acceptance of our XML on the TLS input has not been observed.
+- RSS measurement on the GL-MT3000 as above.
+- LuCI `FileUpload` into `/etc/router-cot` (ACL added: `cgi-io upload`,
+  `file write /etc/router-cot/*`) is written to the documented pattern but
+  has not been clicked on the router.

@@ -19,6 +19,7 @@ import (
 	"github.com/Chicago-Offline/router-cot/internal/gnss/static"
 	"github.com/Chicago-Offline/router-cot/internal/identity"
 	"github.com/Chicago-Offline/router-cot/internal/report"
+	"github.com/Chicago-Offline/router-cot/internal/takserver"
 	"github.com/Chicago-Offline/router-cot/internal/transport"
 )
 
@@ -58,6 +59,20 @@ func cmdServe(args []string) int {
 	port := fs.Int("port", transport.DefaultPort, "destination UDP port")
 	ttl := fs.Int("ttl", transport.DefaultTTL, "multicast TTL")
 	loopback := fs.Bool("loopback", false, "enable multicast loopback so co-hosted listeners see our traffic")
+
+	// Upstream TAK server. The one destination that is meant to leave the
+	// local network: the connection is routed like any outbound TCP
+	// session, which on a travel router means the WAN uplink.
+	takServer := fs.String("tak-server", "", "also stream events to a TAK server at host:port (routed; normally leaves by the WAN)")
+	takProto := fs.String("tak-protocol", "tls", "TAK server transport: tls (8089-style, client certificate) or tcp (8087-style, plain)")
+	takP12 := fs.String("tak-p12", "", "client identity: PKCS#12 bundle as issued by the TAK server")
+	takP12Pass := fs.String("tak-p12-password", "", "password for -tak-p12 (or env "+envTAKP12Password+")")
+	takCert := fs.String("tak-cert", "", "client identity: PEM certificate (with -tak-key)")
+	takKey := fs.String("tak-key", "", "client identity: PEM private key (with -tak-cert)")
+	takCA := fs.String("tak-ca", "", "trust: PEM CA bundle for the server certificate")
+	takTruststore := fs.String("tak-truststore", "", "trust: the TAK server's truststore-root.p12")
+	takTruststorePass := fs.String("tak-truststore-password", "", "password for -tak-truststore (or env "+envTAKTruststorePassword+"; defaults to the .p12 password)")
+	takVerify := fs.String("tak-verify", string(takserver.VerifyFull), "server certificate check: full, chain (chain only, hostname ignored) or none")
 
 	// Identity and presentation.
 	uidFile := fs.String("uid-file", identity.DefaultPath, "file holding this node's persistent CoT UID")
@@ -189,6 +204,8 @@ func cmdServe(args []string) int {
 	}
 
 	var sender *transport.Sender
+	var tak *takserver.Client
+	var takInfo takserver.TLSInfo
 	if !*dryRun {
 		sender, err = transport.New(transport.Config{
 			Group:             *group,
@@ -201,17 +218,41 @@ func cmdServe(args []string) int {
 			Unicast:           unicast,
 			Logf:              logger.Printf,
 		})
-		if err != nil {
+		switch {
+		case err == transport.ErrNoDestinations && *takServer != "":
+			// Server-only: a fixed site with no local ATAK users. Nothing
+			// goes on the local wire, so no interface is needed.
+			sender = nil
+		case err != nil:
 			errLog.Printf("error: %v", err)
 			if err == transport.ErrNoDestinations {
 				errLog.Print("hint: pass -interface br-lan (there is no default; an unpinned multicast send leaves by the WAN)")
 			}
 			return 2
+		default:
+			defer sender.Close()
 		}
-		defer sender.Close()
 
 		if *autoIfaces {
 			errLog.Print("WARNING: -auto-interfaces includes the WAN; position data may leave the local network")
+		}
+
+		if *takServer != "" {
+			tc := takserver.TLSConfig{
+				P12File:            *takP12,
+				P12Password:        firstNonEmpty(*takP12Pass, os.Getenv(envTAKP12Password)),
+				CertFile:           *takCert,
+				KeyFile:            *takKey,
+				CAFile:             *takCA,
+				TruststoreFile:     *takTruststore,
+				TruststorePassword: firstNonEmpty(*takTruststorePass, os.Getenv(envTAKTruststorePassword)),
+				Verify:             takserver.Verify(*takVerify),
+			}
+			tak, takInfo, err = buildTAK(*takServer, *takProto, tc, logger.Printf)
+			if err != nil {
+				errLog.Printf("error: %v", err)
+				return 2
+			}
 		}
 	}
 
@@ -221,8 +262,13 @@ func cmdServe(args []string) int {
 	logger.Printf("type      %s how=%s stale=%s", cfg.Type, cfg.How, cfg.Stale)
 	if *dryRun {
 		logger.Print("dest      dry-run, nothing is transmitted")
-	} else {
+	} else if sender != nil {
 		logger.Printf("dest      %s via %s", sender.Group(), destDescription(ifaces, *autoIfaces, unicast))
+	} else {
+		logger.Print("dest      no local multicast or unicast; TAK server only")
+	}
+	if tak != nil {
+		logTAKSetup(logger, errLog, tak, takInfo)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -231,11 +277,24 @@ func cmdServe(args []string) int {
 	p := &publisher{
 		cfg:    cfg,
 		sender: sender,
+		tak:    tak,
 		logger: logger,
 		errLog: errLog,
 		gate:   report.New(rc),
 		maxAge: *maxAge,
 		dryRun: *dryRun,
+	}
+
+	// The server link runs on its own goroutine so a slow or dead WAN can
+	// never hold up the local publisher; the publisher only ever hands it
+	// the latest event and moves on.
+	var takDone chan struct{}
+	if tak != nil {
+		takDone = make(chan struct{})
+		go func() {
+			defer close(takDone)
+			_ = tak.Run(ctx)
+		}()
 	}
 
 	// Both sources present the same shape, so the publisher below does not
@@ -268,8 +327,13 @@ func cmdServe(args []string) int {
 	}
 
 	err = src.Run(ctx, p.onFix)
+	interrupted := ctx.Err() != nil
+	cancel()
+	if takDone != nil {
+		<-takDone
+	}
 	p.summary()
-	if err != nil && ctx.Err() == nil {
+	if err != nil && !interrupted {
 		errLog.Printf("position source stopped: %v", err)
 		return 1
 	}
@@ -280,9 +344,10 @@ func cmdServe(args []string) int {
 // publisher turns fixes into CoT events, subject to a reporting strategy.
 type publisher struct {
 	cfg    cot.Config
-	sender *transport.Sender
-	logger *log.Logger // routine progress -> stdout -> daemon.info
-	errLog *log.Logger // genuine faults   -> stderr -> daemon.err
+	sender *transport.Sender // local multicast/unicast; nil in server-only mode
+	tak    *takserver.Client // upstream TAK server; nil unless configured
+	logger *log.Logger       // routine progress -> stdout -> daemon.info
+	errLog *log.Logger       // genuine faults   -> stderr -> daemon.err
 	gate   *report.Gate
 	maxAge time.Duration
 	dryRun bool
@@ -325,10 +390,30 @@ func (p *publisher) onFix(f gnss.Fix) {
 		return
 	}
 
-	res, err := p.sender.Send(payload)
-	if err != nil {
-		p.failed++
-		p.note(p.errLog, "send", err.Error())
+	// Local delivery is synchronous and decides whether this counts as a
+	// publication. The TAK server gets the same bytes, asynchronously,
+	// and only counts on its own when there is no local destination at
+	// all: otherwise a dead WAN would make a healthy mesh look failed.
+	var res transport.Result
+	delivered := false
+	if p.sender != nil {
+		var err error
+		res, err = p.sender.Send(payload)
+		if err != nil {
+			p.failed++
+			p.note(p.errLog, "send", err.Error())
+		} else {
+			delivered = true
+		}
+	}
+	if p.tak != nil {
+		p.tak.Offer(payload, now.Add(p.cfg.Stale))
+		if p.sender == nil {
+			delivered = true
+			res.Sent = []string{"tak-server (queued)"}
+		}
+	}
+	if !delivered {
 		return
 	}
 	p.accept(f, now, d)
@@ -386,6 +471,63 @@ func (p *publisher) summary() {
 		line += " [" + b + "]"
 	}
 	p.logger.Print(line)
+	if p.tak != nil {
+		p.logger.Printf("tak server %s: %s", p.tak.Addr(), p.tak.Stats())
+	}
+}
+
+// Environment variables for secrets, so the init script can keep a
+// passphrase out of the command line where 'ps' shows it.
+const (
+	envTAKP12Password        = "ROUTER_COT_TAK_P12_PASSWORD"
+	envTAKTruststorePassword = "ROUTER_COT_TAK_TRUSTSTORE_PASSWORD"
+)
+
+// buildTAK constructs the server client from flags.
+func buildTAK(addr, proto string, tc takserver.TLSConfig, logf func(string, ...any)) (*takserver.Client, takserver.TLSInfo, error) {
+	cfg := takserver.Config{Addr: addr, Logf: logf}
+	var info takserver.TLSInfo
+	switch strings.ToLower(proto) {
+	case "tls":
+		var err error
+		cfg.TLS, info, err = tc.Build(addr)
+		if err != nil {
+			return nil, info, err
+		}
+	case "tcp":
+		if tc.P12File != "" || tc.CertFile != "" || tc.KeyFile != "" || tc.CAFile != "" || tc.TruststoreFile != "" {
+			return nil, info, fmt.Errorf("-tak-protocol tcp is plaintext; certificate options only apply to tls")
+		}
+	default:
+		return nil, info, fmt.Errorf("-tak-protocol must be tls or tcp, not %q", proto)
+	}
+	c, err := takserver.New(cfg)
+	return c, info, err
+}
+
+func logTAKSetup(logger, errLog *log.Logger, tak *takserver.Client, info takserver.TLSInfo) {
+	logger.Printf("tak       %s://%s (routed, normally via the WAN uplink)", tak.Scheme(), tak.Addr())
+	if tak.Scheme() == "tcp" {
+		errLog.Print("WARNING: -tak-protocol tcp sends position in plaintext with no server authentication")
+		return
+	}
+	logger.Printf("          identity %s", info.Identity)
+	logger.Printf("          trust    %s, verify=%s", info.Trust, info.Verify)
+	for _, w := range info.Warnings {
+		errLog.Printf("WARNING: tak server: %s", w)
+	}
+	if info.Verify == takserver.VerifyNone {
+		errLog.Print("WARNING: -tak-verify none: the server is not authenticated; anyone on the path can read or alter the stream")
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func destDescription(ifaces []string, auto bool, unicast []string) string {

@@ -6,7 +6,9 @@ multicast.
 
 **No internet. No TAK server. No ATAK plugin.** Plain CoT 2.0 XML on the ATAK
 mesh SA group is enough — validated on hardware against ATAK-CIV on a Samsung
-Galaxy Tab Active3.
+Galaxy Tab Active3. Optionally, the same events can *also* be streamed to an
+upstream TAK server over TLS; that is the one destination designed to leave
+the local network, and it is off unless you turn it on.
 
 **Hardware target:** GL.iNet GL-MT3000 "Beryl AX" (`mediatek/filogic`, profile
 `glinet_gl-mt3000`, `aarch64_cortex-a53`), OpenWrt 25.12. Nothing in the code is
@@ -19,17 +21,18 @@ specific to that box; it is just what it was built and tested on.
 
 ## Status
 
-Working and deployed. The service runs under procd, publishes on a timer, and
-has a LuCI configuration page. Open items are tracked in
-[`HANDOFF.md`](HANDOFF.md) — notably unicast delivery has not been exercised on
-hardware, and the only reporting strategy is fixed-interval.
+Working and deployed. The service runs under procd, publishes on a fixed or
+adaptive schedule, and has a LuCI configuration page. Open items are tracked in
+[`HANDOFF.md`](HANDOFF.md) — notably the TAK server path has been tested
+against a Go TLS server but not yet against a real TAK Server, and unicast
+delivery has not been exercised on hardware.
 
 ## How it works
 
 ```
- USB GNSS (NMEA)  ─┐
-                   ├─→  gnss.Fix  ─→  CoT 2.0 XML  ─→  UDP 239.2.3.1:6969 (TTL 1)  ─→  ATAK
- fixed lat/lon    ─┘                                    pinned to a named interface
+ USB GNSS (NMEA)  ─┐                                 ┌─→  UDP 239.2.3.1:6969 (TTL 1)  ─→  ATAK
+                   ├─→  gnss.Fix  ─→  CoT 2.0 XML  ──┤     pinned to a named interface
+ fixed lat/lon    ─┘                                 └─→  TLS/TCP stream  ─→  TAK server (optional, WAN)
 ```
 
 One CoT `<event>` per interval carrying the router's position, a persistent UID,
@@ -67,7 +70,7 @@ is format-agnostic — ipk on 24.10, apk on 25.12.
 ## Configure
 
 Web UI: **LuCI → Services → Router CoT** (tabs: General, Position, Reporting,
-Network, Identity).
+Network, TAK server, Identity).
 
 Or edit `/etc/config/router-cot` and `/etc/init.d/router-cot restart`. The
 shipped file is annotated; the essentials:
@@ -105,6 +108,53 @@ Two things the service refuses to do:
 
 The package also ships disabled. Installing it does not begin broadcasting your
 physical position.
+
+### Upstream TAK server
+
+Set `tak_server` and the same events are also streamed to a TAK server. This is
+the **one destination designed to leave the local network** — the connection
+is routed like any outbound TCP session, which on a travel router means the
+WAN uplink — so it is off unless configured, and the startup log says so.
+
+```
+	option tak_server 'takserver.example.com:8089'
+	option tak_protocol 'tls'                        # or 'tcp' (plaintext, 8087-style)
+	option tak_p12 '/etc/router-cot/user.p12'        # what the server issued you
+	option tak_p12_password 'atakatak'
+	#option tak_truststore '/etc/router-cot/truststore-root.p12'
+	option tak_verify 'full'                         # full | chain | none
+```
+
+Or, in LuCI, upload the `.p12` on the **TAK server** tab; it lands in
+`/etc/router-cot/`, which survives sysupgrade.
+
+What it does, and does not, do:
+
+- **Holds one event.** While the link is down the newest position replaces the
+  previous one; nothing is queued, nothing is replayed stale on reconnect, and
+  a week-long outage costs one event's worth of memory. An event that passes
+  its own `stale` time while waiting is dropped rather than sent.
+- **Never stalls local publishing.** The server link is its own goroutine with
+  a write deadline. Local multicast still decides whether a fix counts as
+  published; a dead WAN cannot make a healthy mesh look failed.
+- **Reconnects forever** with backoff (2 s → 2 min), and reads and discards
+  whatever the server streams back — a TAK server sends every other client's
+  traffic down the pipe, and not reading it would eventually get you dropped.
+- **Server-only mode:** with `tak_server` set, `interface` may be left empty
+  for a fixed site with no local ATAK users.
+
+Identity is the `.p12` the server issued (or a PEM cert + key). Trust for the
+server certificate is, in order: `tak_ca` (PEM) → `tak_truststore`
+(the server's `truststore-root.p12`) → the CA chain embedded in your `.p12`
+(enrolment bundles usually carry it) → system roots, which a private TAK CA is
+not in. `tak_verify 'chain'` checks the CA but not the hostname, which is the
+usual fix for a TAK server whose certificate names something other than what
+you dial; it still rejects anything the CA did not issue *as a server
+certificate*. `none` is for the bench and warns on every start.
+
+The `.p12` password is stored in `/etc/config/router-cot` like any other
+LuCI-managed credential and reaches the daemon through its environment, not
+its command line.
 
 ### Reporting strategy
 
@@ -205,6 +255,8 @@ router-cot devices
 router-cot probe -usb-id 1546:01a7 -count 5
 router-cot serve -interface br-lan -dry-run        # print XML, transmit nothing
 router-cot listen -interface br-lan -timeout 30s
+router-cot serve -interface br-lan -tak-server takserver.example.com:8089 \
+    -tak-p12 /etc/router-cot/user.p12 -tak-p12-password atakatak
 ```
 
 `serve -dry-run` is the fastest way to see exactly what would go on the wire.
@@ -250,7 +302,10 @@ go test ./...
 GOOS=linux GOARCH=arm64 go build -o router-cot ./cmd/router-cot
 ```
 
-Pure standard library, no third-party dependencies.
+One third-party dependency: `software.sslmate.com/src/go-pkcs12` (BSD-3-Clause),
+pinned to v0.7.4 for its Go 1.19 floor, to read the `.p12` bundles TAK servers
+issue. Everything else is standard library. The TLS stack costs about 2.2 MB
+of binary (3.0 → 5.2 MB stripped, linux/arm64).
 
 ## Interop note
 

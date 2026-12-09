@@ -1,112 +1,97 @@
 # HANDOFF — router-cot
 
-**Last updated:** 2026-12-08 ~21:10 CST, by Relay (chioff agent, MuehlMini).
+**Last updated:** 2026-12-09, after adding the upstream TAK server path.
 Read `docs/SPEC.md` for the goal and `docs/research.md` for verified findings
-and decisions D1–D4.
+and decisions D1–D11. `README.md` is current and describes the shipped service.
 
-## State: hardware bring-up DONE. No Go code yet.
+## State: shipped and running on hardware; TAK server path written, untested live
 
-The GL-MT3000 is on the network, time-synced, and **streaming real NMEA from
-the u-blox**. The blocker that stopped the previous session is resolved. The
-next person can start writing `internal/gnss` against a live receiver.
-
-### Current router config (applied, verified, persisted)
-| item | value |
+| area | status |
 |---|---|
-| LAN | `10.73.0.1/24` (D2) |
-| 2.4 GHz AP SSID | `chioff-mesh`, **open / no encryption** (D1) |
-| DHCP lease | 10m |
-| uplink | 5 GHz STA → upstream, NAT via `wan` zone |
-| GNSS | `/dev/ttyACM0`, `kmod-usb-acm 6.12.112-r1` installed |
-| clock | NTP-synced |
+| GNSS (`internal/gnss/nmea`) | done, live on the u-blox 7, sysfs device selection |
+| fixed position (`internal/gnss/static`) | done, D10 |
+| CoT builder (`internal/cot`) | done, validated against ATAK-CIV on a Tab Active3 |
+| pinned multicast + unicast (`internal/transport`) | done; unicast not yet exercised on hardware |
+| adaptive reporting (`internal/report`) | done, quality-gated |
+| **TAK server client (`internal/takserver`)** | **written, unit-tested against a Go TLS server, not yet tried on a real TAK Server** |
+| procd service + UCI + install scripts | done, verified on the GL-MT3000 |
+| LuCI app | done and verified on hardware; **new TAK server tab and file upload not yet clicked on the router** |
+| SPEC §12 status JSON, §14 CI | not started |
 
-🔴 **The AP is open.** Eric's deliberate bench choice. Must be closed before
-any field use.
+## What was just added (2026-12-09)
 
-## Access path
+`option tak_server host:port` streams the same CoT XML to a TAK server over
+TLS (client cert from a `.p12`) or plain TCP. Design is D11 in research.md;
+the short version: opt-in, latest-event-only (bounded memory), never blocks
+local publishing, drains inbound, reconnects forever. One new dependency,
+`go-pkcs12` v0.7.4 (BSD-3). Binary grew 3.0 → 5.2 MB.
+
+Server-only mode is now legal: `tak_server` set and no `interface`.
+
+### 🔴 Finding worth knowing before you debug it
+Under TLS 1.3 a rejected client certificate surfaces as a *read* error right
+after a *successful* write. The client re-queues the last write when a
+connection dies inside 10 s so the event is retried, not lost. The log line
+carries a hint. See D11.
+
+## Next steps, in order
+
+1. **Live test against `takserver.steintak.com:8089`.** Needs an issued `.p12`
+   for this node (and its password; TAK's convention is `atakatak`). Put it in
+   `/etc/router-cot/`, set `tak_server`, `tak_p12`, `tak_p12_password`,
+   restart, then `logread -e router-cot`. Expect
+   `tak server ...: connected (tls TLS 1.3, server cert <CN>)` and the marker
+   on a TAK-server-connected ATAK. If it says `connection lost after 0s ...
+   certificate required`, the `.p12` is wrong for that server. If `full`
+   verification fails on hostname, try `tak_verify 'chain'` and record the
+   cert's actual CN in research.md.
+2. **Measure RSS on the router** before/after enabling the server link:
+   `grep VmRSS /proc/$(pidof router-cot)/status`. Record in D11.
+3. Click through the LuCI **TAK server** tab on the router: upload a `.p12`
+   via the file widget, confirm it lands in `/etc/router-cot/` and the saved
+   path is what the init script passes.
+4. Unicast delivery on hardware (still unexercised).
+5. SPEC §12 status output; SPEC §14 CI.
+
+## Access path (unchanged)
 
 ```
-MuehlMini  --ssh/tailscale-->  m2uehlair  --USB ethernet (en6)-->  GL-MT3000
+MuehlMini  --ssh/tailscale-->  m2uehlair  --USB ethernet (en6)-->  GL-MT3000 10.73.0.1
 ```
 
-The router has **no route from MuehlMini**. Always go through m2uehlair.
-
-```sh
-# from m2uehlair:
-ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@10.73.0.1
-```
-
-- m2uehlair `en6` → `10.73.0.170`; router → `10.73.0.1`.
-- Interface pinning (`ssh -b`) is **no longer needed** — D2 removed the
-  `192.168.1.1` ambiguity. There is no `known_hosts` entry for the router, so
-  pass `StrictHostKeyChecking=no` or accept the key once.
-- Key auth works from m2uehlair. `scp` does **not** — dropbear has no
-  sftp-server. Use `scp -O`, or pipe: `ssh ... 'cat > /root/f' < f`.
-- m2uehlair has **no passwordless sudo**.
-- m2uehlair sleeps and drops off Tailscale. If `100.115.51.25` is 100% loss,
-  ask Eric to wake it (`caffeinate` keeps it up).
-
-### 🔴 Shell-quoting trap on the double hop
-`ssh mac "ssh router '...'"` expands `$(...)` **on the Mac**, not the router.
-`$(cut -d. -f1 /proc/uptime)` silently becomes empty because macOS has no
-`/proc`. Either escape it, or — better — ship a script file and run that.
-
-### 🔴 Missing busybox applets on this firmware
-No `timeout`, no `stty`. A `timeout 20 cat /dev/ttyACM0` looks exactly like
-"the receiver sent nothing". Use `head -c N /dev/ttyACM0` for bounded reads.
-
-## Changing the network config remotely — use the safety net
-
-`scripts/arm.sh` / `netrestore.sh` / `disarm.sh` implement a cron-driven
-dead-man restore, and `scripts/applyd1d2.sh` is the worked example of applying
-a self-severing change **from cron** so it survives losing your own link.
-Deadlines are measured in `/proc/uptime`, never wall clock.
-
-```sh
-sh /root/arm.sh 1800        # back up + arm, 30 min
-# ... schedule the change via cron, let it run, verify ...
-sh /root/disarm.sh          # keep it
-```
-
-This already saved the session once. Details in `docs/research.md`.
+- From m2uehlair: `ssh root@10.73.0.1` (key installed). From MuehlMini:
+  `ssh -J m2uehlair root@10.73.0.1` works now that the Mac's key is on the
+  router (ProxyJump authenticates from the originating host — see research.md).
+- `scp` needs `-O` (dropbear has no sftp-server), or pipe through `ssh ... 'cat > f'`.
+- No `timeout`, no `stty` in this busybox. `head -c N /dev/ttyACM0` for bounded reads.
+- `scripts/install.sh -H root@10.73.0.1` cross-compiles and pushes everything,
+  including the LuCI app; it never overwrites an existing `/etc/config/router-cot`,
+  so **new UCI options must be added by hand** on an already-installed router.
+- `scripts/arm.sh` / `disarm.sh` are the dead-man restore for network changes.
 
 ## Settled facts (don't re-derive)
 
-- **Upstream OpenWrt 25.12.6**, kernel 6.12.112, `mediatek/filogic`, `aarch64`.
-  Not stock GL.iNet.
-- **Package manager is `apk`**, not opkg → target APK first (D3).
-- **GNSS is `1546:01a7` u-blox 7**, native USB → cdc-acm. `$GP` talker only,
-  ~1 Hz GGA. No `$GN`/`$GL`.
-- **`/dev/serial/by-id/` does not exist** — OpenWrt has no udev. Device
-  identification strategy is an open decision (see research.md).
-- **Multicast is fine:** `br-lan` has MULTICAST, IGMP v3 active.
-- **openmanetd is GPL-3.0** (D4) — read it, never copy it. router-cot is MIT.
-- Their shipping CoT type is **`a-f-G-E-S`**, not the spec's `a-f-G-E`.
-- **Multicast egress must be interface-pinned**, or a router with a WAN uplink
-  sends the marker out the WAN. Non-negotiable for a travel router.
-- Prior art is local: `~/src/dmr-cot` (working CoT XML + TAK protobuf codec,
-  verified ATAK interop), `~/src/openmanet-*`, `~/src/openwrt`.
+- Upstream **OpenWrt 25.12.6**, `apk`, `mediatek/filogic`, aarch64. Not stock GL.iNet.
+- GNSS `1546:01a7` u-blox 7, cdc-acm, `$GP` only, ~1 Hz. No `/dev/serial/by-id`.
+- ATAK accepts our plain XML on `239.2.3.1:6969`; ATAK itself transmits
+  TAK Protocol v1 protobuf. Both coexist on the group.
+- Multicast egress is interface-pinned; there is no default interface.
+  `router-cot interfaces` on this box lists `phy1-sta0` (the WAN STA) too.
+- procd: stdout → `daemon.info`, stderr → `daemon.err`. `logread -p` does
+  not filter on 25.12; grep the text.
+- openmanetd and dmr-cot are GPL-3.0 — read, never copy (D4, D7).
+- The daemon has no UCI parser (D9). Every option needs a line in
+  `router-cot.init` or it does nothing.
+- 🔴 The bench AP `chioff-mesh` is **open**. Close before field use.
 
 ## Secrets — keep them out of this repo
-`uci show wireless` contains the upstream Wi-Fi PSK in cleartext. Nothing
-sensitive has ever been committed. **Do not commit raw `uci show`, preflight
-output, or NMEA captures** — the NMEA contains a residential address.
-Summarize instead.
-
-## Next steps, in order
-1. Decide the device-identification strategy (no `by-id` on OpenWrt).
-2. Write `internal/gnss`: read `/dev/ttyACM0`, parse GGA/RMC/GSA/GSV, expose a
-   fix with validity, SV count, HDOP, MSL + geoid → HAE. Test against a
-   captured `$GP` sentence corpus.
-3. Then `internal/cot` — port codec knowledge from `~/src/dmr-cot`
-   (Python; port, don't vendor), default type `a-f-G-E-S` pending ATAK check.
-4. Then multicast egress with **mandatory interface binding**.
-5. Validate against real ATAK before fixing the default wire format (SPEC §8).
-   Modern ATAK defaults to TAK protobuf mesh datagrams; XML is still accepted.
+`uci show wireless` has the upstream PSK; NMEA captures contain a residential
+address; `/etc/config/router-cot` now may contain a `.p12` password. Summarize,
+never paste raw.
 
 ## Standing rules
-- 🔴 Do not create GitHub issues or PRs without Eric's explicit per-filing
-  approval (workspace rule, set 2026-12-02).
-- Hardware acceptance criteria (SPEC §15) require physical testing. Do not mark
-  them done from emulation.
-- Never fabricate GNSS values — no 0,0 substitution, no invented accuracy.
+- 🔴 No GitHub issues or PRs without Eric's explicit per-filing approval.
+- Hardware acceptance criteria (SPEC §15) require physical testing.
+- Never fabricate GNSS values — no 0,0, no invented accuracy.
+- No WAN transmission by default. `tak_server` is the deliberate exception
+  and must stay opt-in.
