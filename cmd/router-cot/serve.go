@@ -1,0 +1,365 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/Chicago-Offline/router-cot/internal/cot"
+	"github.com/Chicago-Offline/router-cot/internal/gnss"
+	"github.com/Chicago-Offline/router-cot/internal/gnss/nmea"
+	"github.com/Chicago-Offline/router-cot/internal/identity"
+	"github.com/Chicago-Offline/router-cot/internal/transport"
+)
+
+// version is stamped at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+// repeatable collects a flag that may be given more than once, and also
+// accepts a comma-separated list so a procd init script can pass one string.
+type repeatable []string
+
+func (r *repeatable) String() string { return strings.Join(*r, ",") }
+
+func (r *repeatable) Set(v string) error {
+	for _, part := range strings.Split(v, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			*r = append(*r, part)
+		}
+	}
+	return nil
+}
+
+func cmdServe(args []string) int {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+
+	// Receiver selection.
+	device := fs.String("device", "", "explicit device path, e.g. /dev/ttyACM0")
+	usbID := fs.String("usb-id", "", "select receiver by USB id, e.g. 1546:01a7")
+	usbSerial := fs.String("usb-serial", "", "select receiver by USB iSerial")
+
+	// Destination.
+	var ifaces, excludes, unicast repeatable
+	fs.Var(&ifaces, "interface", "multicast egress interface (repeatable or comma-separated)")
+	autoIfaces := fs.Bool("auto-interfaces", false, "fan out over every eligible interface (INCLUDES THE WAN)")
+	fs.Var(&excludes, "exclude-interface", "interface to skip in -auto-interfaces mode")
+	fs.Var(&unicast, "unicast", "extra host:port destination (repeatable or comma-separated)")
+	group := fs.String("group", transport.DefaultGroup, "multicast group")
+	port := fs.Int("port", transport.DefaultPort, "destination UDP port")
+	ttl := fs.Int("ttl", transport.DefaultTTL, "multicast TTL")
+	loopback := fs.Bool("loopback", false, "enable multicast loopback so co-hosted listeners see our traffic")
+
+	// Identity and presentation.
+	uidFile := fs.String("uid-file", identity.DefaultPath, "file holding this node's persistent CoT UID")
+	callsign := fs.String("callsign", "", "ATAK callsign (default: hostname)")
+	cotType := fs.String("type", cot.DefaultType, "CoT event type")
+	how := fs.String("how", cot.DefaultHow, "CoT how")
+	remarks := fs.String("remarks", "", "free text carried in detail/remarks")
+
+	// Timing.
+	interval := fs.Duration("interval", 5*time.Second, "minimum time between published events")
+	stale := fs.Duration("stale", time.Minute, "how long ATAK should keep the marker after the event time")
+	maxAge := fs.Duration("max-age", time.Minute, "reject a fix whose receiver time differs from host time by more than this")
+
+	dryRun := fs.Bool("dry-run", false, "print the CoT XML instead of transmitting")
+	_ = fs.Parse(args)
+
+	logger := log.New(os.Stderr, "", log.LstdFlags|log.LUTC)
+
+	if *interval <= 0 {
+		logger.Print("error: -interval must be positive")
+		return 2
+	}
+	// A marker that goes stale before the next update blinks out of ATAK
+	// between transmissions. Catch it here rather than in the field.
+	if *stale <= *interval {
+		logger.Printf("error: -stale (%s) must exceed -interval (%s), or the marker expires between updates", *stale, *interval)
+		return 2
+	}
+
+	uid, err := identity.Load(*uidFile)
+	if err != nil {
+		logger.Printf("error: %v", err)
+		logger.Print("hint: 'router-cot uid -reset' mints a new identity; do that only on purpose, every ATAK that saw the old UID keeps that marker until it goes stale")
+		return 1
+	}
+
+	cs := *callsign
+	if cs == "" {
+		h, err := os.Hostname()
+		if err != nil || h == "" {
+			h = "router-cot"
+		}
+		cs = h
+	}
+
+	cfg := cot.Config{
+		UID:      uid,
+		Type:     *cotType,
+		How:      *how,
+		Callsign: cs,
+		Remarks:  *remarks,
+		Stale:    *stale,
+		Device:   hardwareModel(),
+		Platform: "router-cot",
+		OS:       osRelease(),
+		Version:  version,
+	}
+
+	var sender *transport.Sender
+	if !*dryRun {
+		sender, err = transport.New(transport.Config{
+			Group:             *group,
+			Port:              *port,
+			Interfaces:        ifaces,
+			AutoInterfaces:    *autoIfaces,
+			ExcludeInterfaces: excludes,
+			TTL:               *ttl,
+			Loopback:          *loopback,
+			Unicast:           unicast,
+			Logf:              logger.Printf,
+		})
+		if err != nil {
+			logger.Printf("error: %v", err)
+			if err == transport.ErrNoDestinations {
+				logger.Print("hint: pass -interface br-lan (there is no default; an unpinned multicast send leaves by the WAN)")
+			}
+			return 2
+		}
+		defer sender.Close()
+
+		if *autoIfaces {
+			logger.Print("WARNING: -auto-interfaces includes the WAN; position data may leave the local network")
+		}
+	}
+
+	logger.Printf("router-cot %s starting", version)
+	logger.Printf("uid       %s", uid)
+	logger.Printf("callsign  %s", cs)
+	logger.Printf("type      %s how=%s stale=%s", cfg.Type, cfg.How, cfg.Stale)
+	if *dryRun {
+		logger.Print("dest      dry-run, nothing is transmitted")
+	} else {
+		logger.Printf("dest      %s via %s", sender.Group(), destDescription(ifaces, *autoIfaces, unicast))
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	p := &publisher{
+		cfg:      cfg,
+		sender:   sender,
+		logger:   logger,
+		interval: *interval,
+		maxAge:   *maxAge,
+		dryRun:   *dryRun,
+	}
+
+	reader := &nmea.Reader{
+		Selector: nmea.Selector{Path: *device, VIDPID: *usbID, Serial: *usbSerial},
+		OnEvent:  func(m string) { logger.Printf("gnss: %s", m) },
+	}
+
+	err = reader.Run(ctx, p.onFix)
+	p.summary()
+	if err != nil && ctx.Err() == nil {
+		logger.Printf("gnss reader stopped: %v", err)
+		return 1
+	}
+	logger.Print("shutdown")
+	return 0
+}
+
+// publisher rate-limits fixes into CoT events.
+type publisher struct {
+	cfg      cot.Config
+	sender   *transport.Sender
+	logger   *log.Logger
+	interval time.Duration
+	maxAge   time.Duration
+	dryRun   bool
+
+	mu        sync.Mutex
+	lastSent  time.Time
+	sent      int
+	skipped   int
+	failed    int
+	lastWhy   string
+	whyRepeat int
+}
+
+func (p *publisher) onFix(f gnss.Fix) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	now := time.Now().UTC()
+	if !p.lastSent.IsZero() && now.Sub(p.lastSent) < p.interval {
+		return
+	}
+
+	ev, err := cot.FromFix(f, p.cfg, now, p.maxAge)
+	if err != nil {
+		p.skipped++
+		p.note(err.Error())
+		return
+	}
+	payload, err := ev.Marshal()
+	if err != nil {
+		p.failed++
+		p.logger.Printf("marshal: %v", err)
+		return
+	}
+
+	if p.dryRun {
+		fmt.Println(string(payload))
+		p.lastSent = now
+		p.sent++
+		return
+	}
+
+	res, err := p.sender.Send(payload)
+	if err != nil {
+		p.failed++
+		p.note(err.Error())
+		return
+	}
+	p.lastSent = now
+	p.sent++
+	if len(res.Failed) > 0 {
+		p.note("partial delivery: " + res.String())
+	}
+	if p.sent == 1 {
+		p.logger.Printf("first event published: %s (%d bytes, %s)", ev.UID, len(payload), res)
+	}
+}
+
+// note logs a reason once and then counts repeats, so a receiver that has
+// been searching for satellites for an hour does not fill the log with one
+// identical line per second.
+func (p *publisher) note(why string) {
+	if why == p.lastWhy {
+		p.whyRepeat++
+		if p.whyRepeat%60 != 0 {
+			return
+		}
+		p.logger.Printf("%s (still, %d times)", why, p.whyRepeat)
+		return
+	}
+	p.lastWhy, p.whyRepeat = why, 1
+	p.logger.Print(why)
+}
+
+func (p *publisher) summary() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.logger.Printf("published=%d withheld=%d failed=%d", p.sent, p.skipped, p.failed)
+}
+
+func destDescription(ifaces []string, auto bool, unicast []string) string {
+	var parts []string
+	switch {
+	case len(ifaces) > 0:
+		parts = append(parts, "interfaces "+strings.Join(ifaces, ","))
+	case auto:
+		names, err := transport.EligibleInterfaces(nil)
+		if err != nil || len(names) == 0 {
+			parts = append(parts, "auto (none eligible right now)")
+		} else {
+			parts = append(parts, "auto ["+strings.Join(names, ",")+"]")
+		}
+	}
+	if len(unicast) > 0 {
+		parts = append(parts, "unicast "+strings.Join(unicast, ","))
+	}
+	if len(parts) == 0 {
+		return "nowhere"
+	}
+	return strings.Join(parts, " + ")
+}
+
+// hardwareModel reports the board name for detail/takv.
+//
+// /tmp/sysinfo/board_name is OpenWrt's own answer and is cheaper and more
+// accurate than parsing the device tree.
+func hardwareModel() string {
+	for _, p := range []string{"/tmp/sysinfo/model", "/tmp/sysinfo/board_name"} {
+		if b, err := os.ReadFile(p); err == nil {
+			if s := strings.TrimSpace(string(b)); s != "" {
+				return s
+			}
+		}
+	}
+	return "unknown"
+}
+
+// osRelease reports a short OS description for detail/takv.
+func osRelease() string {
+	b, err := os.ReadFile("/etc/openwrt_release")
+	if err != nil {
+		return ""
+	}
+	var distrib, rel string
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		switch strings.TrimSpace(k) {
+		case "DISTRIB_ID":
+			distrib = v
+		case "DISTRIB_RELEASE":
+			rel = v
+		}
+	}
+	return strings.TrimSpace(distrib + " " + rel)
+}
+
+func cmdUID(args []string) int {
+	fs := flag.NewFlagSet("uid", flag.ExitOnError)
+	path := fs.String("file", identity.DefaultPath, "UID file")
+	reset := fs.Bool("reset", false, "mint a new identity, discarding the current one")
+	_ = fs.Parse(args)
+
+	var (
+		uid string
+		err error
+	)
+	if *reset {
+		uid, err = identity.Reset(*path)
+	} else {
+		uid, err = identity.Load(*path)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	fmt.Println(uid)
+	return 0
+}
+
+func cmdInterfaces(args []string) int {
+	fs := flag.NewFlagSet("interfaces", flag.ExitOnError)
+	_ = fs.Parse(args)
+
+	names, err := transport.EligibleInterfaces(nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		return 1
+	}
+	if len(names) == 0 {
+		fmt.Println("no interface is currently up, multicast-capable and IPv4-addressed")
+		return 1
+	}
+	for _, n := range names {
+		fmt.Println(n)
+	}
+	return 0
+}

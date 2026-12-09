@@ -1,6 +1,5 @@
-// Command router-cot publishes a router's GNSS position to ATAK as CoT.
-//
-// Only the diagnostic subcommands exist so far; the publish path is next.
+// Command router-cot publishes a router's GNSS position to ATAK as CoT over
+// serverless UDP multicast. No TAK server, no internet, no ATAK plugin.
 package main
 
 import (
@@ -26,6 +25,15 @@ func main() {
 		os.Exit(cmdDevices(os.Args[2:]))
 	case "probe":
 		os.Exit(cmdProbe(os.Args[2:]))
+	case "serve":
+		os.Exit(cmdServe(os.Args[2:]))
+	case "uid":
+		os.Exit(cmdUID(os.Args[2:]))
+	case "interfaces":
+		os.Exit(cmdInterfaces(os.Args[2:]))
+	case "version", "--version", "-version":
+		fmt.Println("router-cot", version)
+		os.Exit(0)
 	case "-h", "--help", "help":
 		usage()
 		os.Exit(0)
@@ -40,8 +48,18 @@ func usage() {
 	fmt.Fprint(os.Stderr, `router-cot - GNSS position to ATAK CoT
 
 Subcommands:
-  devices    list USB serial devices and their USB identity
-  probe      open a GNSS receiver and print decoded fixes
+  serve        publish CoT to ATAK until stopped
+  devices      list USB serial devices and their USB identity
+  probe        open a GNSS receiver and print decoded fixes
+  interfaces   list interfaces eligible for multicast egress
+  uid          print this node's persistent CoT UID (-reset to mint a new one)
+  version      print the build version
+
+Run a subcommand with -h for its flags.
+
+There is no default multicast interface. 'serve' requires -interface, because
+an unpinned multicast send is routed by the unicast table and leaves by the
+WAN.
 `)
 }
 
