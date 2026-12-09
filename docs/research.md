@@ -771,12 +771,62 @@ managed credential (PPPoE, Wi-Fi PSK). The init script passes it to the
 daemon via `procd ... env ROUTER_COT_TAK_P12_PASSWORD`, not on the command
 line, so `ps` does not show it. The LuCI field is a password input.
 
-### Not done (needs the real server)
+### Hardware run (2026-12-09, GL-MT3000, build 0b1f8c2)
+
+TLS sink standing in for a TAK server (Go, requires a client cert, echoes
+a `t-x-takp-v` negotiation event like TAK Server does), **run on the router
+itself** — see the firewall note below for why. Identity was an OpenSSL 3
+`.p12` (key + cert + CA, PBES2/AES), password `atakatak`, trust a PEM CA,
+`verify=full` against an IP SAN.
+
+```
+tak       tls://10.73.0.1:8089 (routed, normally via the WAN uplink)
+          identity /etc/router-cot/user.p12 (CN=chioff-rtr-test, expires 2027-01-08)
+          trust    ca /etc/router-cot/ca.pem, verify=full
+tak server 10.73.0.1:8089: connected (tls TLS 1.3, server cert takserver.internal)
+first event published: router-cot-ebb77e1c-... (524 bytes, sent=[br-lan])
+sink: RX 525B: <event version="2.0" uid="router-cot-ebb77e1c-..." how="m-g" ...
+```
+
+- The OpenSSL cert-only "truststore" was refused with the PEM-export hint,
+  as designed; the PEM CA path and the full-verify path both worked.
+- Password reached the daemon via `environ` (1 hit) and not `ps` (0 hits).
+- Outage behaviour: 10 failed attempts produced 2 log lines (attempt 1 and
+  10), backoff reached 2 m, nothing queued.
+- Multicast to `br-lan` and the TLS stream carried identical bytes plus `\n`.
+
+**Memory, measured:** `VmRSS` 3,980 kB before (build fda3f3b, no TLS) →
+6,156 kB at start with the TLS client → 6,800 kB `VmHWM` after a few
+minutes connected. **About +2.8 MB resident for the TLS path**, on a box
+with ~390 MB free. Binary +2.2 MB on a 195 MB-free overlay. Not a constraint.
+
+### 🔴 The shipped config overrode D10
+
+Reading the sink's capture: a *fixed* position went out as `how="m-g"`. The
+shipped `router-cot.config` had `option how 'm-g'` as a literal default, and
+the init script passes any set value, which beats the daemon's static-mode
+`h-e`. Every fixed-position node configured from the shipped file has been
+claiming a GPS origin. Now `option how ''` with a comment; the LuCI field
+already said "leave empty". Fixed on the bench router too.
+
+**Lesson, again: read your own traffic.** The code was right, the tests
+were right, the default *configuration file* was the bug.
+
+### ⚠️ macOS application firewall eats inbound to unsigned binaries
+
+First attempt ran the TLS sink on the Mac (`openssl s_server` from
+Homebrew). The router showed the TCP session `ESTABLISHED`; the server never
+saw a connection; the client timed out in the handshake. The kernel
+completes the handshake, the app firewall drops the payload. This is the
+mechanism behind the earlier "Mac does not receive on its USB-ethernet leg"
+open item — not a router-cot or bridge fault. Either allow the binary in
+System Settings → Firewall, or run the peer on the router.
+
+### Still not done
 
 - Live test against `takserver.steintak.com:8089` with an issued `.p12`.
-  The TLS tests cover our side with a Go server; TAK Server's own
-  acceptance of our XML on the TLS input has not been observed.
-- RSS measurement on the GL-MT3000 as above.
+  Everything on our side is now verified on hardware; TAK Server's own
+  acceptance of our XML on its TLS input has not been observed.
 - LuCI `FileUpload` into `/etc/router-cot` (ACL added: `cgi-io upload`,
   `file write /etc/router-cot/*`) is written to the documented pattern but
   has not been clicked on the router.

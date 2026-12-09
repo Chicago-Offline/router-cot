@@ -13,7 +13,7 @@ and decisions D1–D11. `README.md` is current and describes the shipped service
 | CoT builder (`internal/cot`) | done, validated against ATAK-CIV on a Tab Active3 |
 | pinned multicast + unicast (`internal/transport`) | done; unicast not yet exercised on hardware |
 | adaptive reporting (`internal/report`) | done, quality-gated |
-| **TAK server client (`internal/takserver`)** | **written, unit-tested against a Go TLS server, not yet tried on a real TAK Server** |
+| **TAK server client (`internal/takserver`)** | **verified on the GL-MT3000 against an on-box TLS sink (TLS 1.3, client cert, full verify); not yet tried on a real TAK Server** |
 | procd service + UCI + install scripts | done, verified on the GL-MT3000 |
 | LuCI app | done and verified on hardware; **new TAK server tab and file upload not yet clicked on the router** |
 | SPEC §12 status JSON, §14 CI | not started |
@@ -24,7 +24,7 @@ and decisions D1–D11. `README.md` is current and describes the shipped service
 TLS (client cert from a `.p12`) or plain TCP. Design is D11 in research.md;
 the short version: opt-in, latest-event-only (bounded memory), never blocks
 local publishing, drains inbound, reconnects forever. One new dependency,
-`go-pkcs12` v0.7.4 (BSD-3). Binary grew 3.0 → 5.2 MB.
+`go-pkcs12` v0.7.4 (BSD-3). Binary grew 3.0 → 5.2 MB; RSS +2.8 MB measured on the router.
 
 Server-only mode is now legal: `tak_server` set and no `interface`.
 
@@ -45,13 +45,11 @@ carries a hint. See D11.
    certificate required`, the `.p12` is wrong for that server. If `full`
    verification fails on hostname, try `tak_verify 'chain'` and record the
    cert's actual CN in research.md.
-2. **Measure RSS on the router** before/after enabling the server link:
-   `grep VmRSS /proc/$(pidof router-cot)/status`. Record in D11.
-3. Click through the LuCI **TAK server** tab on the router: upload a `.p12`
+2. Click through the LuCI **TAK server** tab on the router: upload a `.p12`
    via the file widget, confirm it lands in `/etc/router-cot/` and the saved
    path is what the init script passes.
-4. Unicast delivery on hardware (still unexercised).
-5. SPEC §12 status output; SPEC §14 CI.
+3. Unicast delivery on hardware (still unexercised).
+4. SPEC §12 status output; SPEC §14 CI.
 
 ## Access path (unchanged)
 
@@ -83,6 +81,10 @@ MuehlMini  --ssh/tailscale-->  m2uehlair  --USB ethernet (en6)-->  GL-MT3000 10.
 - The daemon has no UCI parser (D9). Every option needs a line in
   `router-cot.init` or it does nothing.
 - 🔴 The bench AP `chioff-mesh` is **open**. Close before field use.
+- The macOS app firewall silently drops inbound payloads to unsigned
+  binaries on m2uehlair; run test peers on the router, not the Mac.
+- `~/src/openwrt` and `~/src/openmanet-*` from AGENTS.md live on MuehlMini,
+  not m2uehlair; fetch upstream files from GitHub raw when working here.
 
 ## Secrets — keep them out of this repo
 `uci show wireless` has the upstream PSK; NMEA captures contain a residential
