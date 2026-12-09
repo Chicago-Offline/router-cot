@@ -432,3 +432,53 @@ that only examined the layer the code was written at.
       the antenna near a window.
 - [ ] Validate `a-f-G-E-S` and the XML-vs-protobuf default against real ATAK
       (SPEC §8). Record the ATAK version tested.
+
+## Hardware validation — first end-to-end CoT (2026-12-08)
+
+GL-MT3000, OpenWrt 25.12.6, u-blox 7 on `/dev/ttyACM0`, live sky:
+
+```
+router-cot serve -usb-id 1546:01a7 -interface br-lan -loopback -interval 2s -stale 30s
+  dest 239.2.3.1:6969 via interfaces br-lan
+  first event published: router-cot-d21a662a-... (534 bytes, sent=[br-lan])
+  published=6 withheld=0 failed=0
+
+router-cot listen -interface br-lan
+  03:31:22  10.73.0.1:42488  534B  uid=router-cot-d21a662a-... type=a-f-G-E-S
+            callsign=CHIOFF-RTR pos=41.922804,-87.682878 hae=142.2m ce=unknown
+```
+
+`takv` reports `device="GL.iNet GL-MT3000" os="OpenWrt 25.12.6"` from
+`/tmp/sysinfo/model` and `/etc/openwrt_release`.
+
+`router-cot interfaces` on this box returns `br-lan` and `phy1-sta0` — the
+second is the 5 GHz station carrying the uplink. That is the concrete reason
+`-auto-interfaces` is not the default: on this exact router it would publish
+the operator's position out of the WAN.
+
+### 🔴 Two bugs the hardware found that the unit suite did not
+
+1. **EADDRINUSE in the pinned dial.** `dialPinned` reserved a source address
+   with `ListenUDP`, set `IP_MULTICAST_IF` on it, then called `DialUDP` with
+   the same local address while the first socket was still open. Linux
+   refuses; darwin allows it. Every send failed on the router with a green
+   test suite behind it. Now one socket, options applied from
+   `net.Dialer.Control`, which runs after socket creation and *before* bind
+   and connect — the ordering matters because `connect()` does the route lookup.
+2. **`TestMulticastRoundTrip` skipped instead of failing.** It logged send
+   errors and moved on, so bug 1 was invisible. A dial failure is our bug, not
+   an absent host feature, and now fails.
+
+Third, smaller: `serve` deduplicated repeated log lines on message text, and
+socket errors embed the ephemeral source port, so thirteen copies of one
+failure got through in fourteen seconds. Dedup is keyed on a category now.
+**Text that varies per occurrence is the text you most want collapsed.**
+
+### Open: the attached Mac does not receive on its USB-ethernet leg
+
+`br-lan` has `multicast_snooping=0`, so the bridge floods, and members are
+`eth1` + `phy0-ap0`. The router hears its own datagrams on `br-lan`, but a
+listener on the Mac's `en6` (same L2) received zero. Suspect the macOS
+application firewall silently dropping inbound UDP to an unsigned binary
+launched over SSH, not the router. **Unverified** — do not record this as a
+router-cot defect until an ATAK handset on `chioff-mesh` has been tried.
