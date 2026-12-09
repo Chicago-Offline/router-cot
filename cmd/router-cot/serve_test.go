@@ -1,0 +1,78 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Chicago-Offline/router-cot/internal/cot"
+	"github.com/Chicago-Offline/router-cot/internal/gnss"
+	"github.com/Chicago-Offline/router-cot/internal/telemetry"
+)
+
+// The position is the reason the daemon exists. When position plus telemetry
+// would not fit in one datagram, the telemetry is what gets dropped, and the
+// event still goes out.
+func TestEncodeDropsTelemetryRatherThanFragment(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "proc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "proc/uptime"), []byte("3199.56 6285.82\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	telem := telemetry.NewCollector(telemetry.Config{Fields: telemetry.Fields{telemetry.Uptime: true}, Root: root})
+	telem.Refresh(context.Background())
+
+	now := time.Date(2026, 12, 9, 3, 12, 14, 0, time.UTC)
+	fix := gnss.Fix{Time: now, TimeValid: true, Lat: 41.8758, Lon: -87.6189, Valid: true, Mode: gnss.Mode3D, Quality: gnss.QualityGPS}
+	build := func(remarks string) *cot.Event {
+		ev, err := cot.FromFix(fix, cot.Config{UID: "router-cot-test", Callsign: "CHIOFF-RTR", Remarks: remarks}, now, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+
+	var errOut bytes.Buffer
+	p := &publisher{telem: telem, logger: log.New(io.Discard, "", 0), errLog: log.New(&errOut, "", 0)}
+
+	short, err := p.encode(build("mast node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(short), `<__routercot v="1" uptime_s="3199">`) {
+		t.Errorf("telemetry missing from an event with room for it:\n%s", short)
+	}
+
+	longRemarks := strings.Repeat("x", maxEventBytes)
+	ev := build(longRemarks)
+	long, err := p.encode(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(long), "__routercot") || strings.Contains(string(long), "up 53m") {
+		t.Error("telemetry was sent in an event over the datagram budget")
+	}
+	if !strings.Contains(string(long), longRemarks) || ev.Detail.Router != nil {
+		t.Error("dropping telemetry altered the event itself")
+	}
+	if !strings.Contains(errOut.String(), "telemetry omitted") {
+		t.Errorf("the operator was not told: %q", errOut.String())
+	}
+
+	// Said once, not on every event.
+	errOut.Reset()
+	if _, err := p.encode(build(longRemarks)); err != nil {
+		t.Fatal(err)
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("repeated: %q", errOut.String())
+	}
+}

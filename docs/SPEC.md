@@ -138,6 +138,8 @@ Do not mark hardware-specific criteria complete without physical testing.
 ## 16. Future roadmap
 Integrate mesh11sd, 802.11s, BATMAN-adv, OpenMANET, OpenTAKServer, Chicago Offline RF Survey, DMR-CoT, LuCI and TAK network topology visualization. Potential telemetry: neighbors, RSSI, bitrate, loss, hops, path metrics, partitions, clients, gateways, battery and GPS-correlated RF measurements. Eventually visualize router locations and direct mesh links in TAK. All outside initial MVP.
 
+**Amendment 2026-12-09:** opt-in *node* telemetry in CoT (uptime, load, memory, temperature, addresses, Wi-Fi client count, uplink signal, interface byte counters) was pulled forward at Eric's request. Design and constraints are D12 in `docs/research.md`. Mesh telemetry (neighbors, link metrics, hops, partitions) and topology visualization remain future work.
+
 ## 17. Development approach
 1. Inspect upstream implementations and licenses.
 2. Create hardware preflight script.

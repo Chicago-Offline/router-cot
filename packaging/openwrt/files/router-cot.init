@@ -130,6 +130,9 @@ start_service() {
 	_opt how how
 	_opt remarks remarks
 
+	# Router telemetry (D12). Nothing is sent unless fields are listed.
+	_multi telemetry telemetry
+
 	_opt interval interval
 	_opt stale stale
 	_opt max-age max_age

@@ -154,6 +154,7 @@ type Detail struct {
 	TAKv              *TAKv              `xml:"takv,omitempty"`
 	Status            *Status            `xml:"status,omitempty"`
 	Remarks           string             `xml:"remarks,omitempty"`
+	Router            *Router            `xml:"__routercot,omitempty"`
 }
 
 type Contact struct {

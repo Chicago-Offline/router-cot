@@ -20,6 +20,7 @@ import (
 	"github.com/Chicago-Offline/router-cot/internal/identity"
 	"github.com/Chicago-Offline/router-cot/internal/report"
 	"github.com/Chicago-Offline/router-cot/internal/takserver"
+	"github.com/Chicago-Offline/router-cot/internal/telemetry"
 	"github.com/Chicago-Offline/router-cot/internal/transport"
 )
 
@@ -81,6 +82,12 @@ func cmdServe(args []string) int {
 	how := fs.String("how", cot.DefaultHow, "CoT how")
 	remarks := fs.String("remarks", "", "free text carried in detail/remarks")
 
+	// Router telemetry. Off unless fields are named, and there is no "all":
+	// some of these describe the network, and every recipient of the event
+	// gets them.
+	var telemFields repeatable
+	fs.Var(&telemFields, "telemetry", "router stats to add to each event (repeatable or comma-separated): "+telemetry.Names())
+
 	// Fixed position. Most routers never move, and a mast-mounted node's
 	// position is known to whoever installed it. Supplying both switches
 	// the daemon off GNSS entirely.
@@ -115,6 +122,12 @@ func cmdServe(args []string) int {
 
 	if *interval <= 0 {
 		errLog.Print("error: -interval must be positive")
+		return 2
+	}
+
+	telemSet, err := telemetry.ParseFields(telemFields)
+	if err != nil {
+		errLog.Printf("error: -telemetry: %v", err)
 		return 2
 	}
 
@@ -271,6 +284,20 @@ func cmdServe(args []string) int {
 		logTAKSetup(logger, errLog, tak, takInfo)
 	}
 
+	var telem *telemetry.Collector
+	if len(telemSet) > 0 {
+		telem = telemetry.NewCollector(telemetry.Config{Fields: telemSet, LAN: ifaces, Logf: logger.Printf})
+		logger.Printf("telemetry %s (sampled every %s)", telemSet, telem.Every)
+		if telemSet.Has(telemetry.LANIP) || telemSet.Has(telemetry.WANIP) {
+			switch {
+			case tak != nil:
+				errLog.Print("WARNING: -telemetry includes this router's addresses and -tak-server is set; they leave the local network with every event")
+			case *autoIfaces:
+				errLog.Print("WARNING: -telemetry includes this router's addresses and -auto-interfaces includes the WAN; they may leave the local network")
+			}
+		}
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -278,11 +305,20 @@ func cmdServe(args []string) int {
 		cfg:    cfg,
 		sender: sender,
 		tak:    tak,
+		telem:  telem,
 		logger: logger,
 		errLog: errLog,
 		gate:   report.New(rc),
 		maxAge: *maxAge,
 		dryRun: *dryRun,
+	}
+
+	// Telemetry samples on its own goroutine for the same reason the server
+	// link does: a slow reading must never delay a position. The first
+	// sample is taken here so the first event already carries it.
+	if telem != nil {
+		telem.Refresh(ctx)
+		go telem.Run(ctx)
 	}
 
 	// The server link runs on its own goroutine so a slow or dead WAN can
@@ -344,10 +380,11 @@ func cmdServe(args []string) int {
 // publisher turns fixes into CoT events, subject to a reporting strategy.
 type publisher struct {
 	cfg    cot.Config
-	sender *transport.Sender // local multicast/unicast; nil in server-only mode
-	tak    *takserver.Client // upstream TAK server; nil unless configured
-	logger *log.Logger       // routine progress -> stdout -> daemon.info
-	errLog *log.Logger       // genuine faults   -> stderr -> daemon.err
+	sender *transport.Sender    // local multicast/unicast; nil in server-only mode
+	tak    *takserver.Client    // upstream TAK server; nil unless configured
+	telem  *telemetry.Collector // router stats; nil unless -telemetry names fields
+	logger *log.Logger          // routine progress -> stdout -> daemon.info
+	errLog *log.Logger          // genuine faults   -> stderr -> daemon.err
 	gate   *report.Gate
 	maxAge time.Duration
 	dryRun bool
@@ -359,6 +396,53 @@ type publisher struct {
 	failed    int
 	lastKey   string
 	whyRepeat int
+
+	telemOversize bool
+}
+
+// maxEventBytes is the largest event that may carry telemetry.
+//
+// An Ethernet datagram holds 1472 bytes of UDP payload, and a mesh or VPN
+// encapsulation takes some of that. Past it the kernel fragments, and a
+// fragmented multicast datagram is lost whole if any piece is. The position
+// is the reason this daemon exists, so when the two do not fit together it
+// is the telemetry that goes.
+const maxEventBytes = 1400
+
+// encode marshals ev, adding telemetry when there is a current sample and
+// the result still fits in one datagram.
+func (p *publisher) encode(ev *cot.Event) ([]byte, error) {
+	base, err := ev.Marshal()
+	if err != nil || p.telem == nil {
+		return base, err
+	}
+	snap, ok := p.telem.Latest()
+	if !ok {
+		return base, nil
+	}
+
+	// Work on a copy so the event is unchanged if telemetry is dropped.
+	with, detail := *ev, *ev.Detail
+	with.Detail = &detail
+	with.AttachTelemetry(snap)
+	full, err := with.Marshal()
+	if err != nil {
+		return base, nil
+	}
+
+	oversize := len(full) > maxEventBytes
+	if oversize != p.telemOversize {
+		p.telemOversize = oversize
+		if oversize {
+			p.errLog.Printf("telemetry omitted: the event would be %d bytes, over the %d-byte datagram budget (shorten -remarks or enable fewer -telemetry fields)", len(full), maxEventBytes)
+		} else {
+			p.logger.Print("telemetry fits again and is being sent")
+		}
+	}
+	if oversize {
+		return base, nil
+	}
+	return full, nil
 }
 
 func (p *publisher) onFix(f gnss.Fix) {
@@ -377,7 +461,7 @@ func (p *publisher) onFix(f gnss.Fix) {
 		p.note(p.logger, "withheld", err.Error())
 		return
 	}
-	payload, err := ev.Marshal()
+	payload, err := p.encode(ev)
 	if err != nil {
 		p.failed++
 		p.errLog.Printf("marshal: %v", err)

@@ -100,6 +100,7 @@ return view.extend({
 		s.tab('position', _('Position'));
 		s.tab('reporting', _('Reporting'));
 		s.tab('network', _('Network'));
+		s.tab('telemetry', _('Router info'));
 		s.tab('takserver', _('TAK server'));
 		s.tab('identity', _('Identity'));
 
@@ -328,6 +329,23 @@ return view.extend({
 
 		o = s.taboption('network', form.Flag, 'loopback', _('Multicast loopback'),
 			_('Let listeners running on this router see our own traffic. Off in normal use.'));
+
+		/* ---------------- Router info ---------------- */
+
+		// MultiValue extends DynamicList, so this is stored as a UCI list,
+		// which the init script's _multi helper turns into -telemetry flags.
+		o = s.taboption('telemetry', form.MultiValue, 'telemetry', _('Include in each event'),
+			_('Router stats added to every event: a summary in the marker remarks, which every TAK client shows, and a machine-readable element for plugins and dashboards. Nothing is sent unless selected. Everything selected goes to every recipient of the event, including the TAK server if one is configured, and the two address fields describe your network rather than just this node. A value that cannot be read is left out, never sent as zero.'));
+		o.value('uptime', _('Uptime'));
+		o.value('load', _('Load average'));
+		o.value('memory', _('Memory used (%)'));
+		o.value('temperature', _('Temperature (hottest thermal zone)'));
+		o.value('clients', _('Wi-Fi client count (this router\u2019s APs)'));
+		o.value('uplink', _('Uplink interface and Wi-Fi signal'));
+		o.value('traffic', _('Byte counters (egress interfaces and uplink)'));
+		o.value('lan_ip', _('LAN address (each egress interface)'));
+		o.value('wan_ip', _('Uplink address (as assigned upstream; not a public address behind NAT)'));
+		o.optional = true;
 
 		/* ---------------- TAK server ---------------- */
 

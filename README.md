@@ -69,7 +69,7 @@ is format-agnostic — ipk on 24.10, apk on 25.12.
 ## Configure
 
 Web UI: **LuCI → Services → Router CoT** (tabs: General, Position, Reporting,
-Network, TAK server, Identity).
+Network, Router info, TAK server, Identity).
 
 Or edit `/etc/config/router-cot` and `/etc/init.d/router-cot restart`. The
 shipped file is annotated; the essentials:
@@ -253,6 +253,67 @@ mode, and altitude is omitted entirely rather than guessed.
 GNSS fixes get `how=m-g` and `geopointsrc="GPS"`, with `ce`/`le` filled in only
 when the receiver actually reports them. EPH/EPV are **never** synthesized from
 DOP.
+
+### Router telemetry
+
+Optionally, each event can carry router stats. Off unless you list fields;
+there is deliberately no "all".
+
+```
+	list telemetry 'uptime'        # time since boot
+	list telemetry 'load'          # 1/5/15-minute load average
+	list telemetry 'memory'        # used %, from MemTotal - MemAvailable
+	list telemetry 'temperature'   # hottest thermal zone, °C
+	list telemetry 'clients'       # Wi-Fi stations on this router's APs
+	list telemetry 'uplink'        # default-route interface, and RSSI if it is a Wi-Fi client
+	list telemetry 'traffic'       # rx/tx byte counters, egress interfaces and uplink
+	list telemetry 'lan_ip'        # IPv4 of each egress interface
+	list telemetry 'wan_ip'        # IPv4 of the uplink interface
+```
+
+They are sent twice in the same event:
+
+- as text appended to `<remarks>`, after your own remarks. This is what a
+  stock TAK client shows when you open the marker:
+
+  ```
+  up 1h1m | load 0.00 | mem 24% | 59C | wifi clients 1
+  lan br-lan 10.73.0.1 rx 155M tx 220M
+  uplink phy1-sta0 -61dBm 192.168.1.23 rx 221M tx 141M
+  ```
+
+- as a `<__routercot>` detail element for machines. ATAK does not display it,
+  but keeps and forwards it, as does a TAK server:
+
+  ```xml
+  <__routercot v="1" uptime_s="3705" load1="0.00" load5="0.00" load15="0.00"
+               mem_used_pct="24.3" temp_c="59.0" wifi_clients="1">
+    <lan dev="br-lan" ip="10.73.0.1" rx_bytes="162867461" tx_bytes="231177125"/>
+    <uplink dev="phy1-sta0" ip="192.168.1.23" rssi_dbm="-61" rx_bytes="231427860" tx_bytes="148011375"/>
+  </__routercot>
+  ```
+
+Things to know before enabling it:
+
+- **Everyone who receives the event receives the stats** — every client on the
+  multicast group, and the TAK server if `tak_server` is set. `lan_ip` and
+  `wan_ip` describe your network, not just the node; the daemon warns at start
+  when they are enabled alongside a TAK server.
+- **`wan_ip` is not your public address.** It is the address on the uplink
+  interface, which behind NAT is a private one. The daemon does not ask an
+  outside service what its public address is.
+- **A value that cannot be read is absent, never zero.** No thermal zone, no
+  AP-mode interface, no default route: the field is left out and one log line
+  says why. `clients` counts Wi-Fi stations only, and is withheld entirely if
+  any radio cannot be read.
+- **Stats never trigger a report.** They are sampled every 30 s and ride on the
+  next position event, so in adaptive mode a parked router refreshes them at
+  the heartbeat.
+- **Position wins over telemetry.** If an event with telemetry would exceed
+  1400 bytes (long remarks, many interfaces) it is sent without, rather than
+  fragmented. All nine fields on the GL-MT3000 come to about 1 kB.
+- Wi-Fi fields need `ubus` and `rpcd-mod-iwinfo`, which any router with LuCI
+  has. There is no history and no graphing in ATAK; graph elsewhere.
 
 ## CLI
 

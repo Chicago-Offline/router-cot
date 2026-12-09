@@ -868,3 +868,234 @@ the mesh one, so a client seeing both draws one marker.
 - LuCI `FileUpload` into `/etc/router-cot` (ACL added: `cgi-io upload`,
   `file write /etc/router-cot/*`) is written to the documented pattern but
   has not been clicked on the router.
+
+## D12 — Router telemetry rides in the position event, opt-in per field (2026-12-09)
+
+Eric asked how router info (stats, IPs) could go into our CoT and how ATAK
+would show it. SPEC §16 lists telemetry as future work; node-level telemetry
+was pulled forward (SPEC amended), mesh telemetry was not.
+
+**Decision.** `-telemetry field,field,…` (UCI `list telemetry`) adds two
+things to every event, and nothing unless fields are named:
+
+1. a short summary appended to `<remarks>`, after the operator's own text;
+2. a `<__routercot v="1">` detail element carrying the same readings as
+   attributes, for a plugin or dashboard to parse.
+
+Fields: `uptime`, `load`, `memory`, `temperature`, `clients`, `uplink`,
+`traffic`, `lan_ip`, `wan_ip`. There is no `all`: the set includes addresses,
+and a shorthand would let a later release widen what an existing config
+discloses.
+
+### What ATAK does with detail elements (source read, not device-tested)
+
+Read from the ATAK-CIV source at the pin in the macTAK checkout (`9f6893d`),
+`com/atakmap/android/cot/detail/*` and `cotdetails/CoTInfoView.java`. Our
+marker has no `__group`, so it is not a TAK contact and opens the ordinary
+marker details pane (`CoTInfoBroadcastReceiver` → `CoTInfoView`).
+
+| carrier | ATAK behaviour |
+|---|---|
+| `<remarks>` | shown in the details pane; `MapItem.setRemarks` also extracts `#hashtags` |
+| `<status battery>` | shown as `NN%` in the details pane for 0–100. Unused: the Beryl has no battery |
+| `<takv>` | stored (`takv_device`, `takv_os`…), displayed only by `ContactProfileView`, i.e. for TAK contacts — invisible on our marker |
+| `<link relation="r-u" url>` | stored as an associated URL; where it surfaces was not traced |
+| unknown element | `CotDetailManager` hands it to `OpaqueHandler`, which keeps it on the item and re-emits it. Not displayed |
+
+So remarks is the only stock-visible carrier, and a custom element survives
+without being shown. That is why both are sent.
+
+### No sensor history or graphing in ATAK core
+
+Checked because it would have changed the design. `<sensor>` is a camera
+field-of-view cone (azimuth, fov, range) with a video-URL pane, for type
+`b-m-p-s-p-loc`. Track history stores position, altitude, speed, bearing and
+ce/le per crumb and nothing else. The only chart in the app is the route
+elevation profile, and `app/build.gradle` pulls in no charting library.
+`GetCotHistoryRequest` fetches a UID's past events from a TAK server but does
+not plot them. Our `a-f-G-E-S` type selects a symbol and unlocks no sensor UI.
+
+A plugin could draw graphs through `ExtendedInfoView`, the hook for adding a
+view to the marker details pane; it would read `<__routercot>`. **Decided
+2026-12-09: graphs happen outside ATAK, and the FOV cone is not used.** Do not
+smuggle a metric into `hae` or `track` to reach the elevation chart; that is
+the fabrication the GNSS rules forbid.
+
+### OpenMANET precedent: the data, yes; in CoT, no
+
+Read from GitHub (`OpenMANET/openmanetd`, `OpenMANET/protobufs`, both GPL-3.0;
+facts only, D4). The local clones named in AGENTS.md are not on m2uehlair.
+
+- **Its CoT carries no telemetry.** The node marker (`a-f-G-U-U-S-R`, TAK
+  protobuf) has contact, `__group`, `takv` (device = hostname, platform =
+  board model), track and `precisionlocation`. No remarks, no custom detail.
+  The camera event adds `<sensor>` and `__video`.
+- **It does collect the same things, for its own web UI.** The
+  `openmanet.dashboard.v1` API reports uptime, CPU load percent, memory
+  total/used (total − available), overlay storage, CPU temperature and
+  per-interface rx/tx byte counters; `openmanet.service.v1` has per-station
+  signal, bitrate and byte counts.
+- **It gossips node facts mesh-wide over alfred**, not CoT: hostname, IP,
+  position, and each node's batman-adv neighbours with TQ/throughput every
+  15 s, treated as stale after three intervals.
+- **Its sourcing matches ours**, arrived at independently: `/proc/uptime`,
+  `/proc/meminfo` MemTotal/MemAvailable, `thermal_zone0/temp`, and
+  `ubus call iwinfo …` through an injectable executor. It differs in
+  reporting zero or a negative sentinel for a missing value; we omit.
+
+There is therefore no CoT convention to align with. If SPEC §16 OpenMANET
+integration happens, its alfred `MeshNeighbors` record is the thing to read
+for link telemetry.
+
+### Sources and the honesty rule
+
+Same rule as GNSS: a value that cannot be read is absent, never zero.
+Attributes in `<__routercot>` are strings for that reason — several have a
+legitimate zero (`load15="0.00"`, `wifi_clients="0"`), so an omitted
+attribute has to mean exactly "not reported".
+
+| field | source | notes |
+|---|---|---|
+| `uptime` | `/proc/uptime` | whole seconds |
+| `load` | `/proc/loadavg` | 1/5/15 in the element, 1-minute in remarks |
+| `memory` | `/proc/meminfo` | `(MemTotal − MemAvailable) / MemTotal`. Not MemFree, which ignores reclaimable cache |
+| `temperature` | `/sys/class/thermal/thermal_zone*/temp` | hottest zone; readings outside −50…150 °C discarded |
+| `lan_ip` | kernel, per `-interface` | the egress list *is* the LAN list. None in server-only mode |
+| `uplink` | `/proc/net/route` + iwinfo | interface of the lowest-metric IPv4 default route |
+| `wan_ip` | kernel, uplink interface | the address upstream assigned. **Not a public address behind NAT**; we do not query an outside service |
+| `traffic` | `/sys/class/net/<if>/statistics/{rx,tx}_bytes` | LAN interfaces and uplink; counters since interface creation |
+| `clients` | `ubus call iwinfo devices/info/assoclist` | stations on `Master`-mode interfaces only; wired clients are not counted |
+
+### 🔴 An AP interface also reports a "signal"
+
+Sampling the bench router before writing the parser: `iwinfo info` on
+`phy0-ap0` (mode `Master`) returned `"signal": -36`, an average over its
+clients. Taking `signal` from whatever interface holds the default route
+would have published that as an uplink RSSI on any router whose uplink
+bridges through an AP-mode device. RSSI is read only when the interface is
+in `Client` mode and the value is negative (iwinfo reports 0 with no
+station). Pinned by `TestUplinkRSSIOnlyFromAClientInterface`.
+
+Likewise the STA interface has a one-entry assoclist (its own AP), so a
+client count over every wireless device would have been one too high.
+
+### Design constraints
+
+- **Never delays a position.** A background collector samples every 30 s;
+  the publisher takes the latest sample. `ubus` calls have a 3 s timeout, a
+  whole sample 10 s. The one synchronous sample is at startup, so the first
+  event already carries telemetry; a hung `ubus` there costs at most 10 s once.
+- **Never triggers a position.** The reporting gate sees fixes only.
+- **Never presents an old sample as current.** A sample older than 90 s is
+  not attached.
+- **Never fragments.** `maxEventBytes = 1400`: if the event with telemetry
+  is larger it is sent without, with one log line. Fragmented multicast is
+  lost whole if any piece is, and the position matters more.
+- **Fails closed per field.** A client count with one radio unreadable is
+  withheld, not undercounted.
+- **Logs transitions, not repeats**, keyed on the field rather than the
+  message text (the `publisher.note` lesson).
+- **Warns when addresses will leave the local network**: `lan_ip`/`wan_ip`
+  with `-tak-server` or `-auto-interfaces`.
+- No new dependency. `ubus` is exec'd; without it (non-OpenWrt) the Wi-Fi
+  fields are simply absent. Stripped `linux/arm64` binary 7.08 → 7.21 MB.
+
+### Hardware dry run (2026-12-09, GL-MT3000)
+
+A test build run from `/tmp` with `-dry-run`, a fixed coordinate and a
+throwaway UID file, so it neither transmitted nor competed with the running
+service for the receiver. All nine fields enabled:
+
+```
+up 1h1m | load 0.00 | mem 24% | 59C | wifi clients 1
+lan br-lan 10.73.0.1 rx 155M tx 220M
+uplink phy1-sta0 -61dBm 192.168.1.23 rx 221M tx 141M
+```
+
+Values agree with direct reads taken minutes earlier (`cpu-thermal` 59032,
+one station on `phy0-ap0`, STA signal −59). **Event size 1032 bytes** with a
+13-character remark, against 534 without telemetry.
+
+### Deployed and captured on the wire (2026-12-09 00:52 CST, GL-MT3000)
+
+Installed with `scripts/install.sh` (build `2c142f8-dirty`), then
+`uci add_list router-cot.main.telemetry=…` for all nine fields and a start.
+The init script passed nine `-telemetry` flags (checked in
+`ubus call service list`), the daemon logged the field list and the
+addresses-leave-the-network warning, and no field was reported unavailable.
+
+```
+first event published: router-cot-ebb77e1c-… (1029 bytes, sent=[br-lan])
+```
+
+531 bytes before telemetry. A heartbeat datagram captured from the Mac on
+`en6` (Python listener joined to `239.2.3.1:6969`) was 1027 bytes and carried
+both the remarks summary and `<__routercot>` with a live GNSS fix:
+
+```
+up 1h8m | load 0.01 | mem 24% | 58C | wifi clients 1
+lan br-lan 10.73.0.1 rx 176M tx 229M
+uplink phy1-sta0 -59dBm 192.168.1.23 rx 229M tx 159M
+```
+
+RSS 10.9 MB with the TLS session up (8.5 MB before). The same events go to
+`takserver.steintak.com`; that path was not inspected from the server side.
+
+Incidentally: the receiver had lost its fix 25 minutes earlier (PDOP 19, 5
+satellites) and the old build had been withholding the whole time. The fix
+returned 72 s after the restart. Nothing to do with telemetry, but it is why
+the marker was not updating beforehand.
+
+Also incidental: the Mac *can* receive the group on its USB-ethernet leg
+with the system `python3`, which fits the firewall explanation above (signed
+binary), and gives a no-install way to read our own traffic.
+
+### 🔴 The LuCI page could not save anything
+
+Found while testing the new tab. With `br-lan` configured and nothing
+edited, **Save** failed:
+
+```
+Option "Egress interface" contains an invalid input value.
+Pick at least one interface, or enable automatic selection.
+```
+
+LuCI validates a `DynamicList` one entry at a time, and that includes the
+empty "add another" box. The `interface` validator judged emptiness from the
+`value` it was handed, so the empty add-box read as an empty list and the
+whole form was refused. It now asks the widget for the list
+(`this.formvalue(section_id)`).
+
+Verified in the browser on the router after pushing the fixed file: the
+form saves with `br-lan` present, and removing `br-lan` and saving is still
+refused with the same message. **Lesson, the same one again: the form had
+been looked at, not saved.**
+
+### LuCI "Router info" tab, checked on the router
+
+The tab renders, and the `MultiValue` shows the nine fields read back from
+the UCI list. Deselecting `wan_ip` and pressing **Save** (staged, not
+applied) produced this delta under `/var/run/rpcd/uci-*/router-cot`:
+
+```
+-router-cot.main.telemetry
+|router-cot.main.telemetry='uptime'
+…seven more…
+|router-cot.main.telemetry='lan_ip'
+```
+
+A proper list, which `_multi` turns into flags. The staged changes were
+reverted from the UI; the committed config and the running service were not
+touched. The same Save also staged LuCI's own normalisations (dropping
+`auto_interfaces '0'` and `loopback '0'`, writing `min_sats`/`require_3d`
+defaults). Harmless, but expect them in the first real Save & Apply.
+
+### Not done
+
+- **Not yet confirmed in ATAK.** The bytes are on the wire; how the remarks
+  render in the marker details pane, and whether the element survives a TAK
+  server relay, are still from reading ATAK source.
+- **Save & Apply** from the Router info tab was not pressed (it restarts the
+  service); only Save and the staged delta were checked.
+- Not exercised: wired uplink, multiple egress interfaces, a router with no
+  default route, a non-OpenWrt host, the 1400-byte fallback on hardware.
