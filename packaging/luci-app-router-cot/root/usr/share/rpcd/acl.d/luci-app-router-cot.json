@@ -1,0 +1,25 @@
+{
+  "luci-app-router-cot": {
+    "description": "Grant access to router-cot configuration",
+    "read": {
+      "uci": [
+        "router-cot"
+      ],
+      "ubus": {
+        "service": [
+          "list"
+        ]
+      }
+    },
+    "write": {
+      "uci": [
+        "router-cot"
+      ],
+      "ubus": {
+        "service": [
+          "event"
+        ]
+      }
+    }
+  }
+}

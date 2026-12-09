@@ -33,6 +33,39 @@ const DefaultType = "a-f-G-E-S"
 // DefaultHow is "machine, GPS derived".
 const DefaultHow = "m-g"
 
+// Source values for detail/precisionlocation, which tells a TAK client where
+// a coordinate came from independently of the event's how attribute.
+const (
+	SrcGPS  = "GPS"
+	SrcUser = "USER"
+)
+
+// precisionFor keeps detail/precisionlocation honest.
+//
+// Hardcoding geopointsrc="GPS" made every event claim a GPS origin, including
+// events built from a coordinate an installer typed into LuCI. ATAK surfaces
+// this in the marker detail, so it is a visible claim and not just metadata.
+//
+// altsrc is reported separately because altitude has its own provenance: a
+// static node often knows where it is without knowing how high it is, and an
+// absent altitude must not be attributed to a source at all.
+func precisionFor(how string, haeValid bool) *PrecisionLocation {
+	src := SrcGPS
+	if how == HowHumanEntered {
+		src = SrcUser
+	}
+	pl := &PrecisionLocation{GeoPointSrc: src}
+	if haeValid {
+		pl.AltSrc = src
+	}
+	return pl
+}
+
+// HowHumanEntered is "human, estimated/entered": a position asserted by an
+// operator rather than measured by a receiver. Used when the daemon is given
+// fixed coordinates, so a consumer can tell the two apart.
+const HowHumanEntered = "h-e"
+
 // Event is a CoT 2.0 event.
 //
 // Field order in the struct is the order ATAK and TAK Server expect to see,
@@ -134,7 +167,7 @@ type Group struct {
 
 type PrecisionLocation struct {
 	GeoPointSrc string `xml:"geopointsrc,attr"`
-	AltSrc      string `xml:"altsrc,attr"`
+	AltSrc      string `xml:"altsrc,attr,omitempty"`
 }
 
 type Track struct {
@@ -241,7 +274,7 @@ func FromFix(f gnss.Fix, cfg Config, now time.Time, maxAge time.Duration) (*Even
 	}
 
 	d := &Detail{
-		PrecisionLocation: &PrecisionLocation{GeoPointSrc: "GPS", AltSrc: "GPS"},
+		PrecisionLocation: precisionFor(how, f.HAEValid),
 	}
 	if cfg.Callsign != "" {
 		d.Contact = &Contact{Callsign: cfg.Callsign}

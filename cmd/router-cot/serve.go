@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"os/signal"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/Chicago-Offline/router-cot/internal/cot"
 	"github.com/Chicago-Offline/router-cot/internal/gnss"
 	"github.com/Chicago-Offline/router-cot/internal/gnss/nmea"
+	"github.com/Chicago-Offline/router-cot/internal/gnss/static"
 	"github.com/Chicago-Offline/router-cot/internal/identity"
 	"github.com/Chicago-Offline/router-cot/internal/transport"
 )
@@ -63,6 +65,13 @@ func cmdServe(args []string) int {
 	how := fs.String("how", cot.DefaultHow, "CoT how")
 	remarks := fs.String("remarks", "", "free text carried in detail/remarks")
 
+	// Fixed position. Most routers never move, and a mast-mounted node's
+	// position is known to whoever installed it. Supplying both switches
+	// the daemon off GNSS entirely.
+	lat := fs.Float64("lat", math.NaN(), "fixed latitude in decimal degrees (requires -lon; disables GNSS)")
+	lon := fs.Float64("lon", math.NaN(), "fixed longitude in decimal degrees (requires -lat; disables GNSS)")
+	hae := fs.Float64("hae", math.NaN(), "fixed height above the WGS-84 ellipsoid in metres (optional)")
+
 	// Timing.
 	interval := fs.Duration("interval", 5*time.Second, "minimum time between published events")
 	stale := fs.Duration("stale", time.Minute, "how long ATAK should keep the marker after the event time")
@@ -99,6 +108,20 @@ func cmdServe(args []string) int {
 		return 1
 	}
 
+	// Which flags the operator actually typed, as opposed to defaults.
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+
+	staticMode := set["lat"] || set["lon"] || set["hae"]
+	if staticMode && !(set["lat"] && set["lon"]) {
+		errLog.Print("error: -lat and -lon must be given together")
+		return 2
+	}
+	if staticMode && (*device != "" || *usbID != "" || *usbSerial != "") {
+		errLog.Print("error: a fixed position and a receiver selector are mutually exclusive; pick one")
+		return 2
+	}
+
 	cs := *callsign
 	if cs == "" {
 		h, err := os.Hostname()
@@ -108,10 +131,19 @@ func cmdServe(args []string) int {
 		cs = h
 	}
 
+	// CoT how records *provenance*, and a coordinate typed by an installer
+	// did not come from a GPS. Default it to h-e (human entered) in static
+	// mode so a consumer can tell an asserted position from a measured one.
+	// An explicit -how still wins; the operator may know better.
+	effectiveHow := *how
+	if staticMode && !set["how"] {
+		effectiveHow = cot.HowHumanEntered
+	}
+
 	cfg := cot.Config{
 		UID:      uid,
 		Type:     *cotType,
-		How:      *how,
+		How:      effectiveHow,
 		Callsign: cs,
 		Remarks:  *remarks,
 		Stale:    *stale,
@@ -171,15 +203,39 @@ func cmdServe(args []string) int {
 		dryRun:   *dryRun,
 	}
 
-	reader := &nmea.Reader{
-		Selector: nmea.Selector{Path: *device, VIDPID: *usbID, Serial: *usbSerial},
-		OnEvent:  func(m string) { logger.Printf("gnss: %s", m) },
+	// Both sources present the same shape, so the publisher below does not
+	// care which one it is fed by.
+	type source interface {
+		Run(context.Context, func(gnss.Fix)) error
 	}
 
-	err = reader.Run(ctx, p.onFix)
+	var src source
+	if staticMode {
+		st := &static.Source{
+			Lat:      *lat,
+			Lon:      *lon,
+			Interval: *interval,
+			OnEvent:  func(m string) { logger.Printf("position: %s", m) },
+		}
+		if set["hae"] {
+			st.HAE, st.HAEValid = *hae, true
+		}
+		if err := st.Validate(); err != nil {
+			errLog.Printf("error: %v", err)
+			return 2
+		}
+		src = st
+	} else {
+		src = &nmea.Reader{
+			Selector: nmea.Selector{Path: *device, VIDPID: *usbID, Serial: *usbSerial},
+			OnEvent:  func(m string) { logger.Printf("gnss: %s", m) },
+		}
+	}
+
+	err = src.Run(ctx, p.onFix)
 	p.summary()
 	if err != nil && ctx.Err() == nil {
-		errLog.Printf("gnss reader stopped: %v", err)
+		errLog.Printf("position source stopped: %v", err)
 		return 1
 	}
 	logger.Print("shutdown")

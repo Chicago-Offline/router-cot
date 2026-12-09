@@ -593,3 +593,83 @@ the `/tmp` default would have minted a new identity on every reboot.
 start broadcasting the operator's position; that is a deliberate act. The init
 script also refuses to start with no `interface` and no `auto_interfaces`, logging
 the reason, mirroring the daemon's own refusal.
+
+## D10 — Fixed coordinates are an assertion, not a fabrication (2026-12-09)
+
+Eric asked for a configuration UI including fixed coordinates. That brushes
+against D5 (never synthesize a quantity), so the line is worth stating:
+
+- **Forbidden:** the *software* inventing a value it was not given. Deriving
+  EPH from DOP, defaulting a missing position to 0,0, guessing an altitude.
+- **Allowed:** an installer asserting a position the software then reports
+  *as an assertion*. Most routers never move and a mast-mounted node's
+  position is known to whoever mounted it.
+
+CoT already has the vocabulary for this, so the distinction is machine
+readable rather than a comment in our source:
+
+| | GNSS | Fixed |
+|---|---|---|
+| `how` | `m-g` (machine, GPS) | `h-e` (human entered) |
+| `precisionlocation/@geopointsrc` | `GPS` | `USER` |
+| `ce` / `le` | from the receiver when known | always the unknown sentinel |
+
+Accuracy is never asserted in static mode. Typing a coordinate is not
+measuring its error.
+
+### 🔴 precisionlocation was lying in both modes
+
+Adding static mode exposed an existing bug: `geopointsrc` was hardcoded to
+`GPS`. Every event claimed a GPS origin, and ATAK shows this in the marker
+detail, so it is a visible claim rather than inert metadata. Now derived from
+`how`. `altsrc` also became `omitempty`: altitude has its own provenance, and
+an empty altsrc="" is a claim about nothing.
+
+### Host clock is the weak point of static mode
+
+A GNSS fix carries receiver time, which D6 made the authority precisely
+because the router clock cannot be trusted. A static position has no such
+anchor and must use host time. `static.Source` therefore refuses to run when
+the clock is before 2020.
+
+🔴 That catches an *unset* clock, not a *wrong* one. OpenWrt seeds the clock
+from the firmware build date, which looks plausible and is undetectable from
+here. Static mode needs working NTP; the guard only turns the worst case into
+a clear log line instead of an invisible permanently-stale marker.
+
+### Null Island is refused
+
+0,0 is rejected by both the daemon and the LuCI form. It is a real coordinate
+in the Gulf of Guinea and essentially never the one you meant; it is the
+signature of an unset field. Same instinct as refusing a synthesized position.
+
+## 🖥️ LuCI app (2026-12-09)
+
+`packaging/luci-app-router-cot`, client-side JS view (LuCI 2), which is what
+OpenWrt 21.02+ ships. No Lua CBI.
+
+Installed and verified on the GL-MT3000: view served `HTTP 200` from
+`/luci-static/resources/view/router-cot/settings.js`, menu and ACL JSON parse
+with `jsonfilter`, rpcd picked up the ACL.
+
+**The validators are the reason this file exists.** Two of the three ways to
+misconfigure this daemon produce a service that starts cleanly and then
+misbehaves only where you cannot see it:
+
+- `stale <= interval` -> the marker expires between updates and blinks on
+  and off in ATAK. The form now cross-checks the two fields, parsing Go
+  duration syntax so it agrees with `time.ParseDuration` rather than
+  inventing its own grammar.
+- no interface -> an unpinned send leaves by the WAN uplink. The form
+  requires one unless automatic selection is on, and labels automatic
+  selection with what it actually does.
+
+⚠️ Anything added to this form needs a matching line in `router-cot.init` or it
+silently does nothing: the daemon has no UCI parser (D9), so the init script
+is the only reader of `/etc/config/router-cot`.
+
+### Incidentally confirmed
+
+`published=111 withheld=40 failed=0` over the previous service run. The
+earlier 25 s `listen` that showed only tablet traffic was explained by
+`loopback '0'` — a sender cannot see its own multicast — not by a fault.

@@ -113,6 +113,26 @@ else
 	say "    wrote /etc/config/router-cot (service is disabled by default)"
 fi
 
+# LuCI app, only where LuCI exists. Installing the view on a router without
+# LuCI would be harmless but misleading.
+LUCI="$REPO/packaging/luci-app-router-cot"
+if rsh "[ -d /www/luci-static/resources/view ]"; then
+	say "==> installing LuCI app"
+	rsh "mkdir -p /www/luci-static/resources/view/router-cot /usr/share/luci/menu.d /usr/share/rpcd/acl.d"
+	rsh "cat > /www/luci-static/resources/view/router-cot/settings.js" \
+		< "$LUCI/htdocs/luci-static/resources/view/router-cot/settings.js"
+	rsh "cat > /usr/share/luci/menu.d/luci-app-router-cot.json" \
+		< "$LUCI/root/usr/share/luci/menu.d/luci-app-router-cot.json"
+	rsh "cat > /usr/share/rpcd/acl.d/luci-app-router-cot.json" \
+		< "$LUCI/root/usr/share/rpcd/acl.d/luci-app-router-cot.json"
+	# LuCI caches the menu and rpcd caches the ACLs; neither notices a new
+	# file on its own.
+	rsh "rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null; /etc/init.d/rpcd reload >/dev/null 2>&1; exit 0"
+	say "    Services -> Router CoT"
+else
+	say "    no LuCI on target, skipped the web UI"
+fi
+
 say "==> installed $(rsh "/usr/bin/router-cot version" 2>/dev/null || echo "?")"
 
 if [ "$START" = 1 ]; then

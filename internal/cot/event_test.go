@@ -333,3 +333,31 @@ func TestNumericAttributesAreTrimmed(t *testing.T) {
 		}
 	}
 }
+
+// detail/precisionlocation is a visible claim in ATAK's marker detail, so it
+// must not say GPS about a coordinate an installer typed in.
+func TestPrecisionLocationFollowsProvenance(t *testing.T) {
+	f := goodFix()
+	cfg := testConfig()
+	cfg.How = HowHumanEntered
+	s := string(mustMarshal(t, mustEvent(t, f, cfg)))
+	if !strings.Contains(s, `geopointsrc="USER"`) {
+		t.Errorf("human-entered position still claims GPS:\n%s", s)
+	}
+
+	s = string(mustMarshal(t, mustEvent(t, goodFix(), testConfig())))
+	if !strings.Contains(s, `geopointsrc="GPS"`) {
+		t.Errorf("receiver fix should report GPS:\n%s", s)
+	}
+}
+
+// Altitude has its own provenance. With no altitude there is no source to
+// report, and an empty altsrc="" attribute is a claim about nothing.
+func TestAltSrcAbsentWithoutAltitude(t *testing.T) {
+	f := goodFix()
+	f.HAEValid, f.MSLValid, f.GeoidSepValid = false, false, false
+	s := string(mustMarshal(t, mustEvent(t, f, testConfig())))
+	if strings.Contains(s, "altsrc") {
+		t.Errorf("altsrc present with no altitude:\n%s", s)
+	}
+}

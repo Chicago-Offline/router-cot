@@ -75,12 +75,33 @@ start_service() {
 	config_get uidfile main uid_file /etc/router-cot/uid
 	mkdir -p "$(dirname "$uidfile")"
 
+	# Position source. 'static' and a receiver selector are mutually
+	# exclusive in the daemon, so the two branches must not both emit.
+	local psrc
+	config_get psrc main position_source gnss
+
+	if [ "$psrc" = static ]; then
+		local lat lon
+		config_get lat main lat
+		config_get lon main lon
+		if [ -z "$lat" ] || [ -z "$lon" ]; then
+			logger -t "$NAME" -p daemon.err "refusing to start: position_source is static but lat/lon are not both set"
+			return 1
+		fi
+	fi
+
 	procd_open_instance
 	procd_set_param command "$PROG" serve
 
-	_opt device device
-	_opt usb-id usb_id
-	_opt usb-serial usb_serial
+	if [ "$psrc" = static ]; then
+		_opt lat lat
+		_opt lon lon
+		_opt hae hae
+	else
+		_opt device device
+		_opt usb-id usb_id
+		_opt usb-serial usb_serial
+	fi
 
 	_multi interface interface
 	_multi exclude-interface exclude_interface
