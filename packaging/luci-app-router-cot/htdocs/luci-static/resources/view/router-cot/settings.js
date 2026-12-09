@@ -11,8 +11,10 @@
 // misconfigure this daemon produce a service that starts cleanly and then
 // behaves wrongly in a way you can only see from an ATAK client:
 //
-//   * stale <= interval  -> the marker expires between updates and blinks
-//   * no interface       -> an unpinned send leaves by the WAN uplink
+//   * stale <= the worst-case reporting gap -> the marker expires between
+//                                              updates and blinks
+//   * no interface                          -> an unpinned send leaves by the
+//                                              WAN uplink
 //
 // Catching those at the form is worth more than catching them in syslog.
 
@@ -177,24 +179,78 @@ return view.extend({
 
 		/* ---------------- Reporting ---------------- */
 
+		o = s.taboption('reporting', form.ListValue, 'strategy', _('Strategy'));
+		o.value('interval', _('Fixed interval'));
+		o.value('adaptive', _('On change (movement, turn, heartbeat)'));
+		o.default = 'interval';
+		o.description = _('Fixed interval transmits on a timer whether or not anything changed. On change transmits when the router has travelled far enough or turned sharply enough, with a heartbeat so the marker never expires. With a fixed position nothing ever moves, so on-change reduces to the heartbeat.');
+
 		o = s.taboption('reporting', form.Value, 'interval', _('Reporting interval'),
-			_('Minimum time between transmitted events. Go duration syntax: 5s, 30s, 2m.'));
+			_('Transmit period in fixed-interval mode; a floor on the transmit rate in on-change mode. Go duration syntax: 5s, 30s, 2m.'));
 		o.default = '5s';
 		o.placeholder = '5s';
 		o.validate = function(section_id, value) { return durationValidator(value); };
 
-		o = s.taboption('reporting', form.Value, 'stale', _('Stale after'),
-			_('How long a client keeps the marker after the event time. Must be longer than the reporting interval.'));
-		o.default = '5m';
-		o.placeholder = '5m';
+		o = s.taboption('reporting', form.Value, 'max_interval', _('Heartbeat interval'),
+			_('Transmit at least this often even when nothing has changed, so the marker does not go stale while the router is parked.'));
+		o.depends('strategy', 'adaptive');
+		o.default = '1m';
+		o.placeholder = '1m';
 		o.validate = function(section_id, value) {
 			var base = durationValidator(value);
 			if (base !== true) return base;
 			var ivOpt = this.map.lookupOption('interval', section_id);
 			var iv = ivOpt ? parseGoDuration(ivOpt[0].formvalue(section_id) || '5s') : null;
+			var mx = parseGoDuration(value);
+			if (iv !== null && mx !== null && mx <= iv)
+				return _('The heartbeat must be longer than the reporting interval.');
+			return true;
+		};
+
+		o = s.taboption('reporting', form.Value, 'move_threshold', _('Movement threshold (m)'),
+			_('Metres from the last transmitted position that trigger a report. 0 disables the movement trigger. Below about 10 m you are inside the scatter of a consumer receiver standing still, so a parked router will report continuously.'));
+		o.depends('strategy', 'adaptive');
+		o.default = '25';
+		o.placeholder = '25';
+		o.datatype = 'ufloat';
+
+		o = s.taboption('reporting', form.Value, 'turn_threshold', _('Turn threshold (deg)'),
+			_('Course change that triggers a report. 0 disables the turn trigger.'));
+		o.depends('strategy', 'adaptive');
+		o.default = '45';
+		o.placeholder = '45';
+		o.datatype = 'range(0,180)';
+
+		o = s.taboption('reporting', form.Value, 'min_speed', _('Minimum speed (m/s)'),
+			_('Ignore course changes below this ground speed. A stationary receiver reports a course that spins through 360 degrees, and without a floor that noise alone fires the turn trigger.'));
+		o.depends('strategy', 'adaptive');
+		o.default = '1.0';
+		o.placeholder = '1.0';
+		o.datatype = 'ufloat';
+
+		o = s.taboption('reporting', form.Value, 'stale', _('Stale after'),
+			_('How long a client keeps the marker after the event time. Must be longer than the longest gap between transmissions.'));
+		o.default = '5m';
+		o.placeholder = '5m';
+		o.validate = function(section_id, value) {
+			var base = durationValidator(value);
+			if (base !== true) return base;
+			// The gap that matters is the worst case, which in on-change
+			// mode is the heartbeat, not the floor. Checking against the
+			// interval here would wave through a config that reports every
+			// 5 s while moving, goes quiet for ten minutes when parked, and
+			// expires from every client in between.
+			var stratOpt = this.map.lookupOption('strategy', section_id);
+			var strat = stratOpt ? stratOpt[0].formvalue(section_id) : 'interval';
+			var gapName = (strat === 'adaptive') ? 'max_interval' : 'interval';
+			var gapDef = (strat === 'adaptive') ? '1m' : '5s';
+			var gapOpt = this.map.lookupOption(gapName, section_id);
+			var gap = gapOpt ? parseGoDuration(gapOpt[0].formvalue(section_id) || gapDef) : null;
 			var st = parseGoDuration(value);
-			if (iv !== null && st !== null && st <= iv)
-				return _('Stale must be longer than the reporting interval, or the marker expires between updates and blinks on and off in ATAK.');
+			if (gap !== null && st !== null && st <= gap)
+				return (strat === 'adaptive')
+					? _('Stale must be longer than the heartbeat interval, or the marker expires between updates and blinks on and off in ATAK.')
+					: _('Stale must be longer than the reporting interval, or the marker expires between updates and blinks on and off in ATAK.');
 			return true;
 		};
 

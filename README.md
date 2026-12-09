@@ -81,8 +81,9 @@ config router-cot 'main'
 	option group '239.2.3.1'
 	option port '6969'
 	option ttl '1'
+	option strategy 'interval'      # or 'adaptive'
 	option interval '5s'
-	option stale '5m'               # MUST exceed interval
+	option stale '5m'               # MUST exceed the worst-case report gap
 	option max_age '1m'
 	option type 'a-f-G-E-S'
 	option how 'm-g'
@@ -95,11 +96,52 @@ Two things the service refuses to do:
   operator's position would go upstream instead of to the local mesh. There is
   deliberately no default and no auto-selection. `option auto_interfaces '1'`
   exists, fans out over everything including the WAN, and is labelled as such.
-- **Start with `stale` ≤ `interval`.** The marker would expire between updates
-  and blink in and out on every client.
+- **Start with `stale` ≤ the worst-case gap between reports.** The marker
+  would expire between updates and blink in and out on every client. That gap
+  is `interval` in interval mode and `max_interval` in adaptive mode — checking
+  the floor instead would wave through a config that reports every 5 s while
+  moving, goes quiet for ten minutes when parked, and expires from every client
+  in between.
 
 The package also ships disabled. Installing it does not begin broadcasting your
 physical position.
+
+### Reporting strategy
+
+`option strategy 'interval'` (default) transmits on a timer whether or not
+anything changed. Predictable and dumb: a router bolted to a mast sends an
+identical packet forever, and a router in a vehicle sends one whether it
+travelled two metres or two hundred.
+
+`option strategy 'adaptive'` transmits on *change*:
+
+| trigger | option | default |
+|---|---|---|
+| travelled far enough since the last **transmitted** position | `move_threshold` (m) | 25 |
+| course changed sharply, while actually moving | `turn_threshold` (deg) | 45 |
+| nothing changed, but the marker must not go stale | `max_interval` | 1m |
+| floor on the transmit rate, in every mode | `interval` | 5s |
+| ground speed below which course is treated as noise | `min_speed` (m/s) | 1.0 |
+
+Three things worth knowing before tuning it:
+
+- A `move_threshold` under about **10 m** is inside the scatter of a consumer
+  receiver standing still, so a parked router reports continuously while
+  claiming to be movement-driven. Not enforced — an RTK receiver has every
+  right to a 2 m threshold — but be deliberate.
+- `min_speed` exists because a stationary receiver's reported course is noise
+  spinning through 360°. Without a speed floor, that noise alone fires the turn
+  trigger on every fix.
+- Distance is measured from the last position that **actually reached the
+  wire**, not the last one produced. A fix withheld for clock skew, or one
+  whose send failed, does not move the reference — otherwise a send outage
+  quietly relocates the goalposts and the trigger can never fire.
+
+With a fixed position nothing ever moves, so adaptive reduces to a heartbeat
+every `max_interval`. That is usually what you want for a fixed site.
+
+Nothing here invents a value; it only gates events the position source already
+produced.
 
 ### Fixed position
 

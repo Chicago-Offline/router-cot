@@ -122,6 +122,15 @@ start_service() {
 	_opt stale stale
 	_opt max-age max_age
 
+	# Reporting strategy. Every one of these needs a line here or it is
+	# inert: the daemon never reads UCI, so a field added to the LuCI form
+	# and nowhere else silently does nothing (D9).
+	_opt strategy strategy
+	_opt max-interval max_interval
+	_opt move-threshold move_threshold
+	_opt turn-threshold turn_threshold
+	_opt min-speed min_speed
+
 	# retry 0 = never stop retrying. A USB receiver can be unplugged for a
 	# while without that being a reason to give up on the service.
 	procd_set_param respawn 3600 5 0

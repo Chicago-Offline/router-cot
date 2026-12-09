@@ -18,6 +18,7 @@ import (
 	"github.com/Chicago-Offline/router-cot/internal/gnss/nmea"
 	"github.com/Chicago-Offline/router-cot/internal/gnss/static"
 	"github.com/Chicago-Offline/router-cot/internal/identity"
+	"github.com/Chicago-Offline/router-cot/internal/report"
 	"github.com/Chicago-Offline/router-cot/internal/transport"
 )
 
@@ -72,10 +73,15 @@ func cmdServe(args []string) int {
 	lon := fs.Float64("lon", math.NaN(), "fixed longitude in decimal degrees (requires -lat; disables GNSS)")
 	hae := fs.Float64("hae", math.NaN(), "fixed height above the WGS-84 ellipsoid in metres (optional)")
 
-	// Timing.
-	interval := fs.Duration("interval", 5*time.Second, "minimum time between published events")
+	// Timing and reporting strategy.
+	interval := fs.Duration("interval", report.DefaultMinInterval, "minimum time between published events (the publication period in -strategy interval)")
 	stale := fs.Duration("stale", time.Minute, "how long ATAK should keep the marker after the event time")
 	maxAge := fs.Duration("max-age", time.Minute, "reject a fix whose receiver time differs from host time by more than this")
+	strategy := fs.String("strategy", string(report.ModeInterval), "when to publish: interval or adaptive")
+	maxInterval := fs.Duration("max-interval", report.DefaultMaxInterval, "adaptive: publish at least this often even when nothing changed")
+	moveMetres := fs.Float64("move-threshold", report.DefaultMoveMetres, "adaptive: metres from the last published position that trigger a report (0 disables)")
+	turnDegrees := fs.Float64("turn-threshold", report.DefaultTurnDegrees, "adaptive: course change in degrees that triggers a report (0 disables)")
+	minSpeed := fs.Float64("min-speed", report.DefaultMinSpeedMPS, "adaptive: ground speed in m/s below which course changes are treated as noise")
 
 	dryRun := fs.Bool("dry-run", false, "print the CoT XML instead of transmitting")
 	_ = fs.Parse(args)
@@ -94,11 +100,36 @@ func cmdServe(args []string) int {
 		errLog.Print("error: -interval must be positive")
 		return 2
 	}
-	// A marker that goes stale before the next update blinks out of ATAK
-	// between transmissions. Catch it here rather than in the field.
-	if *stale <= *interval {
-		errLog.Printf("error: -stale (%s) must exceed -interval (%s), or the marker expires between updates", *stale, *interval)
+
+	rc := report.Config{
+		Mode:        report.Mode(*strategy),
+		MinInterval: *interval,
+		MaxInterval: *maxInterval,
+		MoveMetres:  *moveMetres,
+		TurnDegrees: *turnDegrees,
+		MinSpeedMPS: *minSpeed,
+	}
+	if err := rc.Validate(); err != nil {
+		errLog.Printf("error: %v", err)
 		return 2
+	}
+
+	// A marker that goes stale before the next update blinks out of ATAK
+	// between transmissions. Catch it here rather than in the field. The
+	// worst-case gap is the heartbeat in adaptive mode, not the floor:
+	// checking -stale against -interval there would pass a configuration
+	// that reports every 5 s when moving, goes quiet for 10 minutes when
+	// parked, and expires from every client in between.
+	gap, gapFlag := *interval, "-interval"
+	if rc.Mode == report.ModeAdaptive {
+		gap, gapFlag = *maxInterval, "-max-interval"
+	}
+	if *stale <= gap {
+		errLog.Printf("error: -stale (%s) must exceed %s (%s), or the marker expires between updates", *stale, gapFlag, gap)
+		return 2
+	}
+	if rc.Degenerate() {
+		errLog.Printf("WARNING: -strategy adaptive with no movement or turn threshold is just interval reporting every %s", *maxInterval)
 	}
 
 	uid, err := identity.Load(*uidFile)
@@ -194,13 +225,13 @@ func cmdServe(args []string) int {
 	defer cancel()
 
 	p := &publisher{
-		cfg:      cfg,
-		sender:   sender,
-		logger:   logger,
-		errLog:   errLog,
-		interval: *interval,
-		maxAge:   *maxAge,
-		dryRun:   *dryRun,
+		cfg:    cfg,
+		sender: sender,
+		logger: logger,
+		errLog: errLog,
+		gate:   report.New(rc),
+		maxAge: *maxAge,
+		dryRun: *dryRun,
 	}
 
 	// Both sources present the same shape, so the publisher below does not
@@ -242,15 +273,15 @@ func cmdServe(args []string) int {
 	return 0
 }
 
-// publisher rate-limits fixes into CoT events.
+// publisher turns fixes into CoT events, subject to a reporting strategy.
 type publisher struct {
-	cfg      cot.Config
-	sender   *transport.Sender
-	logger   *log.Logger // routine progress -> stdout -> daemon.info
-	errLog   *log.Logger // genuine faults   -> stderr -> daemon.err
-	interval time.Duration
-	maxAge   time.Duration
-	dryRun   bool
+	cfg    cot.Config
+	sender *transport.Sender
+	logger *log.Logger // routine progress -> stdout -> daemon.info
+	errLog *log.Logger // genuine faults   -> stderr -> daemon.err
+	gate   *report.Gate
+	maxAge time.Duration
+	dryRun bool
 
 	mu        sync.Mutex
 	lastSent  time.Time
@@ -266,7 +297,8 @@ func (p *publisher) onFix(f gnss.Fix) {
 	defer p.mu.Unlock()
 
 	now := time.Now().UTC()
-	if !p.lastSent.IsZero() && now.Sub(p.lastSent) < p.interval {
+	d := p.gate.Decide(f, now)
+	if !d.Publish {
 		return
 	}
 
@@ -285,8 +317,7 @@ func (p *publisher) onFix(f gnss.Fix) {
 
 	if p.dryRun {
 		fmt.Println(string(payload))
-		p.lastSent = now
-		p.sent++
+		p.accept(f, now, d)
 		return
 	}
 
@@ -296,13 +327,28 @@ func (p *publisher) onFix(f gnss.Fix) {
 		p.note(p.errLog, "send", err.Error())
 		return
 	}
-	p.lastSent = now
-	p.sent++
+	p.accept(f, now, d)
 	if len(res.Failed) > 0 {
 		p.note(p.errLog, "partial", "partial delivery: "+res.String())
 	}
 	if p.sent == 1 {
 		p.logger.Printf("first event published: %s (%d bytes, %s)", ev.UID, len(payload), res)
+	}
+}
+
+// accept records a successful publication. Only transmitted positions advance
+// the gate: a fix withheld for clock skew, or one whose send failed, must not
+// become the reference the next distance comparison is made against.
+//
+// The reason is logged through note, keyed on the category, so a vehicle
+// reporting "moved" a thousand times produces one line and a count rather
+// than a thousand lines.
+func (p *publisher) accept(f gnss.Fix, now time.Time, d report.Decision) {
+	p.gate.Accept(f, now, d.Reason)
+	p.lastSent = now
+	p.sent++
+	if d.Detail != "" {
+		p.note(p.logger, d.Reason, d.Detail)
 	}
 }
 
@@ -331,7 +377,11 @@ func (p *publisher) note(out *log.Logger, key, why string) {
 func (p *publisher) summary() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.logger.Printf("published=%d withheld=%d failed=%d", p.sent, p.skipped, p.failed)
+	line := fmt.Sprintf("published=%d withheld=%d failed=%d", p.sent, p.skipped, p.failed)
+	if b := p.gate.Breakdown(); b != "" {
+		line += " [" + b + "]"
+	}
+	p.logger.Print(line)
 }
 
 func destDescription(ifaces []string, auto bool, unicast []string) string {
