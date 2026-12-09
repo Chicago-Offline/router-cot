@@ -151,6 +151,100 @@ neither — naming ours `openmanet` or squatting in `10.41/16` would imply
 interop that does not exist yet. Revisit when SPEC §16 mesh integration starts.
 
 
+## Hardware bring-up — COMPLETE (2026-12-08 21:05 CST)
+
+The router is now on the network, time-synced, and **streaming real NMEA**.
+Everything below was observed on the physical GL-MT3000, not emulated.
+
+### What was applied
+| change | value | why |
+|---|---|---|
+| `network.lan.ipaddr` | `10.73.0.1/24` | D2 — breaks the `192.168.1.0/24` collision |
+| `wireless.default_radio0.ssid` | `chioff-mesh` | D1 |
+| `dhcp.lan.leasetime` | `10m` | short lease so future subnet changes re-DHCP fast |
+
+Applied through `scripts/applyd1d2.sh` run from cron, with
+`scripts/netrestore.sh` armed as a dead-man (see below).
+
+### Results
+- **Routing fixed.** The `192.168.1.0/24 dev br-lan` shadow route is gone;
+  `default via 192.168.1.1 dev phy1-sta0` now actually works.
+  `ping 1.1.1.1` 0% loss, DNS resolves.
+- **Clock fixed.** `sysntpd` restart took the router from the stuck firmware
+  build date (Oct 17) to correct UTC within ~12 s. Confirms SPEC §6: this
+  device has no RTC and is badly wrong until NTP lands — but once routing is
+  sane, NTP is fast.
+- **`apk update`** reaches all feeds: 11148 distinct packages.
+- **`apk add kmod-usb-acm`** → `kmod-usb-acm (6.12.112-r1)`, 167 packages /
+  18.7 MiB installed. `cdc_acm 1-1:1.0: ttyACM0: USB ACM device`.
+- **`/dev/ttyACM0` exists**, `crw-rw---- root:dialout 166,0`.
+
+### First fix — real GNSS data
+A 3000-byte raw capture produced valid, moving-quality sentences:
+
+```
+$GPGGA,030205.00,<lat>,N,<lon>,W,1,05,4.43,209.0,M,-33.8,M,,*64
+$GPRMC,030205.00,A,<lat>,N,<lon>,W,1.329,,091226,,,A*67
+```
+
+(Coordinates redacted — this is a residence and the repo is public.)
+
+| field | observed |
+|---|---|
+| fix quality (GGA) | `1` — GPS fix |
+| status (RMC) | `A` — valid |
+| satellites used | 5 (12 in view per GSV) |
+| HDOP | 4.43 — mediocre, receiver is indoors |
+| MSL altitude | 209.0 m |
+| geoid separation | −33.8 m → **HAE = 175.2 m** |
+| date/time | `091226` / `0302 UTC` — agrees with NTP |
+
+Sentence mix in 3000 bytes: GSV 15, TXT 8, VTG 6, RMC 6, GGA 6, GSA 5, GLL 5.
+**All sentences use the `$GP` talker** — no `$GN`/`$GL`. This unit is
+GPS/QZSS/SBAS only, so a parser that keys on `$GN` will see nothing here.
+GGA arrives at ~1 Hz.
+
+### 🔴 Corrections to earlier assumptions
+1. **`/dev/serial/by-id/` does not exist on OpenWrt.** There is no udev —
+   procd hotplug does not create the `by-id` tree. The "always use a by-id
+   path" habit from desktop Linux **does not transfer**. router-cot must
+   resolve its device another way: either a configured `/dev/ttyACM*` plus a
+   VID:PID confirmation walk under `/sys/bus/usb/devices/`, or a hotplug.d
+   rule that creates a stable symlink itself. Needs a decision before §5.
+2. **This busybox build has no `timeout` and no `stty`.** An earlier
+   `timeout 20 cat /dev/ttyACM0` silently produced 0 bytes and looked like
+   "no data from the receiver" — it was just a missing applet. Use
+   `head -c N /dev/ttyACM0` for bounded reads. Any shell helper we ship must
+   not assume either applet. (Also: cdc-acm ignores baud, so no `stty` is
+   needed to read this receiver.)
+3. The ACM device node was readable with **no termios setup at all** — plain
+   `head -c` works.
+
+### Safe remote reconfiguration pattern
+Changing the LAN subnet over the only link that reaches the device is a
+self-severing operation. The pattern that worked, now in `scripts/`:
+
+- `arm.sh [seconds]` — back up `network`/`wireless`/`dhcp` to `/root/netbak`,
+  write a deadline, install a 1-minute cron entry.
+- `netrestore.sh` — cron-driven dead-man. Restores the backup once the
+  deadline passes, removes its own cron entry, restarts the network, then
+  **bounces `eth1`** so the attached host re-runs DHCP instead of sitting on a
+  stale lease from the other subnet.
+- `disarm.sh` — keep the new config.
+- The change itself also runs **from cron**, not from the SSH session, so it
+  survives losing the link mid-apply.
+
+Deadlines use `/proc/uptime`, never the wall clock — this router's clock is
+untrustworthy by default, which is the whole reason SPEC §6 exists.
+
+This was not theoretical: the first attempt's deadline expired while the
+verification command was still running, the dead-man fired, and the router and
+Mac both came back on the old subnet cleanly. **The safety net earned its
+keep — keep using it.**
+
+🔴 Note for the next operator: the `eth1` bounce removes the need for the
+manual "Renew DHCP Lease" step the old HANDOFF described.
+
 ## OpenMANET openmanetd — code inspection (SPEC §2, 2026-12-08)
 
 Read-only inspection of the local `~/src/openmanet-openmanetd` clone. **No code
