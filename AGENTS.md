@@ -21,7 +21,9 @@ before writing code.
   multicast interop lessons.
 - `~/src/openwrt` — upstream openwrt/openwrt clone (master, current as of
   2026-12-08): target defs, kmod names, procd/init conventions, ugps source.
-- Bench GPS: u-blox 7 (`1546:01a7`, cdc-acm). GL-MT3000 availability: ask Eric.
+- GNSS for the Beryl: u-blox **UBX-G7020KT** dongle on order (USB attachment
+  unconfirmed — see `docs/research.md`). Bench fallback: u-blox 7
+  `1546:01a7`, cdc-acm. GL-MT3000 availability: ask Eric.
 
 ## Conventions
 - GitHub org is `Chicago-Offline` (hyphenated).

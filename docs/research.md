@@ -27,10 +27,26 @@ CoT over DMR packet data. Directly reusable *knowledge* (not code — it's Pytho
 - `~/src/openmanet-docs`, `~/src/openmanet-protobufs`.
 - **TODO:** verify license of anything reused; record here.
 
+### Target USB GNSS for the Beryl (ordered, not yet in hand)
+Amazon listing specifies a **u-blox UBX-G7020KT** (u-blox 7 generation;
+GPS + GLONASS + QZSS + SBAS). The GNSS *chip* is identified; the **USB
+attachment is still unknown and is what decides the kmod**:
+
+- If it's a VK-172/VK-162-class dongle with u-blox's own USB interface →
+  enumerates as `1546:01a7`, `/dev/ttyACM0`, **cdc-acm** → `kmod-usb-acm`.
+  This matches the known-good bench unit below, so it's the likely case.
+- If the module is a bare UART G7020 behind a bridge IC → `/dev/ttyUSB0` and
+  one of `kmod-usb-serial-cp210x` (`10c4:ea60`), `-ch341` (`1a86:7523`),
+  `-pl2303` (`067b:2303`), `-ftdi` (`0403:6001`).
+
+Preflight must report the real VID:PID and recommend from that, never from the
+marketing copy. Do not preinstall all four kmods.
+
 ### GPSD bench experience (Eric's hardware)
-- Known-good USB GNSS on hand: **u-blox 7, USB ID `1546:01a7`**, enumerates as
-  `/dev/ttyACM0` → **cdc-acm** (`kmod-usb-acm`), *not* a usb-serial chip.
-  Preflight should check for this ID first.
+- Known-good USB GNSS already on the bench: **u-blox 7, USB ID `1546:01a7`**,
+  enumerates as `/dev/ttyACM0` → **cdc-acm** (`kmod-usb-acm`), *not* a
+  usb-serial chip. Same chip generation as the ordered unit; good fallback and
+  good development reference.
 - `/dev/ttyACM*` numbering floats across replug — configure gpsd with the
   `/dev/serial/by-id/...` path.
 - Run gpsd with `-n` (`GPSD_OPTIONS="-n"`) so it polls without waiting for a
