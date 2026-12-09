@@ -822,11 +822,46 @@ mechanism behind the earlier "Mac does not receive on its USB-ethernet leg"
 open item — not a router-cot or bridge fault. Either allow the binary in
 System Settings → Firewall, or run the peer on the router.
 
+### 🎯 Live against the real TAK Server (2026-12-09 00:25 CST)
+
+Eric produced a quick-connect link (`tak://com.atakmap.app/enroll?host=
+takserver.steintak.com&username=…&token=…`, 15-minute token). `router-cot
+enroll` was written against the documented flow and run **on the router**:
+
+```
+enroll: server takserver.steintak.com verified (sha256 AE:A0:3E:20:…:8C)
+enroll: generating RSA-2048 key
+enroll: issued CN=chioff-mesh-01muehl, expires 2028-12-06, 2 CA certs
+```
+
+then, with the printed `uci set` lines applied:
+
+```
+tak server takserver.steintak.com:8089: connected (tls TLS 1.3, server cert takserver)
+first event published: router-cot-ebb77e1c-… (531 bytes, sent=[br-lan])
+```
+
+`ESTABLISHED 192.168.1.23 → 52.14.226.150:8089` over the 5 GHz STA uplink,
+still up after the heartbeat, no disconnects. `verify=full` passed, so the
+server certificate does name the host despite CN=`takserver`. RSS 8.5 MB.
+
+Enrollment protocol as implemented and accepted by the official server:
+`GET /Marti/api/tls/config` (Basic auth username:token, XML `nameEntries`
+giving O/OU), CSR with CN=username, `POST /Marti/api/tls/signClient/v2?
+clientUid=<our UID>&version=…` with body = base64 DER CSR, content type
+`application/pkcs10`; JSON reply `signedCert`, `ca0`, `ca1`. RSA-2048 because
+the official server has historically only signed RSA and ATAK uses it.
+Trust for port 8446 is the operator's call — `-ca`, `-fingerprint`, or
+trust-on-first-use with the fingerprint printed — because the CA is the
+thing enrollment is fetching. Credentials go only on a verified connection;
+redirects are refused.
+
+Not yet confirmed from the server side: that the server *parsed* our XML
+(connection accepted and held is strong but indirect evidence). Eric to
+check the server UI / an ATAK connected to it for CHIOFF-RTR.
+
 ### Still not done
 
-- Live test against `takserver.steintak.com:8089` with an issued `.p12`.
-  Everything on our side is now verified on hardware; TAK Server's own
-  acceptance of our XML on its TLS input has not been observed.
 - LuCI `FileUpload` into `/etc/router-cot` (ACL added: `cgi-io upload`,
   `file write /etc/router-cot/*`) is written to the documented pattern but
   has not been clicked on the router.

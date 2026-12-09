@@ -33,6 +33,8 @@ func main() {
 		os.Exit(cmdInterfaces(os.Args[2:]))
 	case "listen":
 		os.Exit(cmdListen(os.Args[2:]))
+	case "enroll":
+		os.Exit(cmdEnroll(os.Args[2:]))
 	case "version", "--version", "-version":
 		fmt.Println("router-cot", version)
 		os.Exit(0)
@@ -55,6 +57,7 @@ Subcommands:
   probe        open a GNSS receiver and print decoded fixes
   listen       join the CoT group and print what arrives (diagnostic)
   interfaces   list interfaces eligible for multicast egress
+  enroll       obtain a client certificate from a TAK server (tak:// link)
   uid          print this node's persistent CoT UID (-reset to mint a new one)
   version      print the build version
 

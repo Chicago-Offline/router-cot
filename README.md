@@ -23,9 +23,8 @@ specific to that box; it is just what it was built and tested on.
 
 Working and deployed. The service runs under procd, publishes on a fixed or
 adaptive schedule, and has a LuCI configuration page. Open items are tracked in
-[`HANDOFF.md`](HANDOFF.md) — notably the TAK server path has been tested
-against a Go TLS server but not yet against a real TAK Server, and unicast
-delivery has not been exercised on hardware.
+[`HANDOFF.md`](HANDOFF.md) — notably unicast delivery has not been exercised on hardware. The TAK server
+path, including certificate enrolment, is verified against a real TAK Server.
 
 ## How it works
 
@@ -127,6 +126,25 @@ WAN uplink — so it is off unless configured, and the startup log says so.
 
 Or, in LuCI, upload the `.p12` on the **TAK server** tab; it lands in
 `/etc/router-cot/`, which survives sysupgrade.
+
+#### Getting the `.p12`: enrol from a `tak://` link
+
+TAK Server's "quick connect" QR code is a `tak://com.atakmap.app/enroll?host=…&username=…&token=…`
+link with a short-lived token. `router-cot enroll` does what ATAK does with
+it — fetches the subject template, generates an RSA-2048 key that never
+leaves the router, has the server sign a CSR on port 8446 — and writes
+`/etc/router-cot/<username>.p12` plus `ca.pem`:
+
+```sh
+router-cot enroll -url 'tak://com.atakmap.app/enroll?host=tak.example.com&username=node-01&token=…' \
+    -trust-on-first-use
+```
+
+It prints the `uci set` lines to finish the job. You must say how to trust
+the enrolment server (`-ca`, `-fingerprint sha256`, or `-trust-on-first-use`,
+which prints the fingerprint it accepted); credentials are only sent after
+that check passes and redirects are never followed. The token can also come
+from `ROUTER_COT_ENROLL_TOKEN` to keep it out of shell history.
 
 What it does, and does not, do:
 
@@ -243,6 +261,7 @@ router-cot serve        publish CoT on a timer (the service entry point)
 router-cot devices      list candidate USB serial / NMEA receivers
 router-cot probe        read N fixes from a receiver and print them
 router-cot listen       join the group and dump what is on it
+router-cot enroll       obtain a TAK server client certificate from a tak:// link
 router-cot interfaces   list multicast-capable interfaces
 router-cot uid          show or reset the persistent CoT UID
 router-cot version      build info
