@@ -25,7 +25,8 @@ CoT over DMR packet data. Directly reusable *knowledge* (not code — it's Pytho
 - `~/src/openmanet-openmanetd` — the Go daemon. Inspect for GNSS/GPSD, CoT
   construction, serialization, multicast transport, OpenWrt packaging (SPEC §2).
 - `~/src/openmanet-docs`, `~/src/openmanet-protobufs`.
-- **TODO:** verify license of anything reused; record here.
+- 🔴 **License verified 2026-12-08: openmanetd is GPL-3.0**, with per-file
+  copyright headers ("Copyright © 2026 OpenMANET"). See D4.
 
 ### Target USB GNSS for the Beryl (ordered, not yet in hand)
 Amazon listing specifies a **u-blox UBX-G7020KT** (u-blox 7 generation;
@@ -61,7 +62,7 @@ marketing copy. Do not preinstall all four kmods.
   ATAK capture test (SPEC §8) — record the ATAK version tested.
 
 ## Upstream inspection checklist (SPEC §2)
-- [ ] OpenMANET/openmanetd — GNSS + CoT path, license
+- [x] OpenMANET/openmanetd — GNSS + CoT path, license (2026-12-08, see below)
 - [ ] OpenMANET/firmware — packaging patterns
 - [ ] openNDS/mesh11sd — out of MVP scope, note interfaces only
 - [ ] openwrt/packages — gpsd/ugps packaging, procd conventions
@@ -149,6 +150,66 @@ MVP runs on an ordinary Wi-Fi LAN with no mesh routing (SPEC §1), so we adopt
 neither — naming ours `openmanet` or squatting in `10.41/16` would imply
 interop that does not exist yet. Revisit when SPEC §16 mesh integration starts.
 
+
+## OpenMANET openmanetd — code inspection (SPEC §2, 2026-12-08)
+
+Read-only inspection of the local `~/src/openmanet-openmanetd` clone. **No code
+was copied.** These are design facts, not source.
+
+### 🔴 License — blocking constraint
+`openmanetd` is **GPL-3.0**, and individual source files carry their own
+copyright headers. router-cot is MIT (SPEC §14). **Copying, vendoring, or
+adapting their Go source into this repo is not permitted** — it would force
+router-cot to GPL-3.0. Reading it to learn protocol/behaviour facts, and then
+writing our own implementation, is fine and is what we are doing. See D4.
+
+### CoT event types they actually use
+| purpose | type | source |
+|---|---|---|
+| GPS-derived position event | **`a-f-G-E-S`** | `internal/gpsd/cot.go` |
+| radio unit (Gnd/RADIO UNIT) | `a-f-G-U-U-S-R` | `internal/gpsd/constants.go` |
+| self marker (defined, commented out) | `a-f-G-U-C` | `internal/gpsd/constants.go` |
+
+SPEC §7 proposes `a-f-G-E` but flags it as unvalidated. A shipping
+implementation uses `a-f-G-E-S`. Treat `a-f-G-E-S` as the default candidate
+and confirm the rendered symbol against real ATAK before locking it in.
+
+### 🔴 Multicast egress must be interface-pinned
+Their `sendCoTMulticast` carries an explicit comment explaining why an
+unpinned `net.Dial("udp", "239.2.3.1:6969")` is wrong — it resolves through the
+**unicast** routing table, so:
+
+- a node with **no uplink / no default route** fails outright with
+  "network is unreachable"; and
+- a node **with** a WAN uplink happily sends the marker **out the WAN**
+  instead of the local/mesh bridge, where no ATAK client will ever see it.
+
+Their strategy: prefer the explicitly configured bridge interface; otherwise
+fan out across every interface that is up, multicast-capable and non-loopback,
+and treat the send as successful if at least one accepts it.
+
+This independently validates SPEC §8's "explicitly bind multicast to the
+intended interface" — and for us it is not optional. Our target router is a
+travel router whose uplink comes and goes by design, which is exactly the
+failure mode described. **router-cot must bind multicast egress to a configured
+interface, with the all-interfaces fan-out as an explicit opt-in fallback.**
+
+### Other constants worth matching
+| constant | value |
+|---|---|
+| ATAK SA multicast | `239.2.3.1`, port `6969` |
+| multicast TTL | `64` |
+| CoT stale window | `5 * time.Minute` |
+| TAK GPS (unicast) port | `4349` |
+| gpsd address | `localhost:2947` |
+
+### Layout notes (reference only)
+`internal/gpsd/` is ~5.4 kLOC: `connection.go`, `constants.go`, `cot.go`,
+`cot_listener.go`, `gpsd.go`, `nmea.go`, `position.go`, plus substantial
+tests including `cot_multicast_test.go`. There is also `internal/camera/cot.go`.
+Useful detail: **HAE is computed as MSL altitude + geoid separation**; CoT
+`le` maps to EPV and `ce` maps to EPH.
+
 ## Decisions
 - **D1 (2026-12-08) — AP SSID `chioff-mesh`, open for now.** Not `openmanet`;
   see above. Open network is a deliberate temporary bench choice, NOT a shipping
@@ -158,6 +219,12 @@ interop that does not exist yet. Revisit when SPEC §16 mesh integration starts.
   OpenMANET's `10.41.0.0/16`. A travel router must not reuse a popular subnet.
 - **D3 (2026-12-08) — packaging targets APK first** for this unit (OpenWrt
   25.12.6). IPK support per SPEC §14 remains "where practical", not primary.
+- **D4 (2026-12-08) — clean-room only with respect to openmanetd.** It is
+  GPL-3.0; router-cot is MIT. We may read it for protocol and behavioural
+  facts and cite findings here, but no OpenMANET source may be copied,
+  vendored, translated or line-by-line adapted into this repo. Same rule
+  applies to any other GPL upstream we inspect. Anything reused verbatim must
+  be MIT/BSD/Apache-2.0 and attributed.
 
 ## Open items
 - [ ] Apply D1/D2, restore routing, confirm NTP sync.
