@@ -856,9 +856,12 @@ trust-on-first-use with the fingerprint printed — because the CA is the
 thing enrollment is fetching. Credentials go only on a verified connection;
 redirects are refused.
 
-Not yet confirmed from the server side: that the server *parsed* our XML
-(connection accepted and held is strong but indirect evidence). Eric to
-check the server UI / an ATAK connected to it for CHIOFF-RTR.
+**Confirmed end to end (00:33 CST):** CHIOFF-RTR appeared on Eric's ATAK
+emulator, which is connected to the server and receives no UDP multicast.
+The only path to that screen is TAK Server parsing our XML on the 8089 TLS
+input and relaying it. SPEC §8's "TCP/TLS server connectivity is outside
+MVP" is now done beyond the MVP, and the on-server marker is the same UID as
+the mesh one, so a client seeing both draws one marker.
 
 ### Still not done
 

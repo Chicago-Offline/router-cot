@@ -13,10 +13,13 @@ and decisions D1–D11. `README.md` is current and describes the shipped service
 | CoT builder (`internal/cot`) | done, validated against ATAK-CIV on a Tab Active3 |
 | pinned multicast + unicast (`internal/transport`) | done; unicast not yet exercised on hardware |
 | adaptive reporting (`internal/report`) | done, quality-gated |
-| **TAK server client + `enroll` (`internal/takserver`)** | **live against takserver.steintak.com:8089 from the GL-MT3000; enrolled via tak:// link** |
+| **TAK server client + `enroll` (`internal/takserver`)** | **done: enrolled via tak:// link, streaming to takserver.steintak.com:8089, marker confirmed on a server-connected ATAK** |
 | procd service + UCI + install scripts | done, verified on the GL-MT3000 |
 | LuCI app | done and verified on hardware; **new TAK server tab and file upload not yet clicked on the router** |
 | SPEC §12 status JSON, §14 CI | not started |
+
+The bench router is currently streaming to steintak with the enrolled cert
+`chioff-mesh-01muehl` (expires 2028-12-06) in `/etc/router-cot/`.
 
 ## What was just added (2026-12-09)
 
@@ -36,16 +39,12 @@ carries a hint. See D11.
 
 ## Next steps, in order
 
-1. Confirm from the server side that CHIOFF-RTR appears (server UI or an
-   ATAK connected to steintak). The bench router is currently configured
-   to stream there with the enrolled cert `chioff-mesh-01muehl` (expires
-   2028-12-06) in `/etc/router-cot/`.
-2. Click through the LuCI **TAK server** tab on the router: upload a `.p12`
+1. Click through the LuCI **TAK server** tab on the router: upload a `.p12`
    via the file widget, confirm it lands in `/etc/router-cot/` and the saved
    path is what the init script passes.
-3. Unicast delivery on hardware (still unexercised).
-4. SPEC §12 status output; SPEC §14 CI.
-5. **Future, deliberately deferred (2026-12-09):** `tak://com.atakmap.app/preference?keyN&typeN&valueN`
+2. Unicast delivery on hardware (still unexercised).
+3. SPEC §12 status output; SPEC §14 CI.
+4. **Future, deliberately deferred (2026-12-09):** `tak://com.atakmap.app/preference?keyN&typeN&valueN`
    links (ATAK preference bundles; the server operator can issue one with the
    enrolment QR). Only `locationCallsign` maps to anything we have
    (`callsign`). Do **not** emit `locationTeam`/`atakRoleType` as `<__group>`:
