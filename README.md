@@ -6,6 +6,7 @@ serverless UDP multicast. No internet, no TAK server, no ATAK plugin.
 **Initial hardware target:** GL.iNet GL-MT3000 Beryl AX (`mediatek/filogic`,
 profile `glinet_gl-mt3000`, `aarch64_cortex-a53`).
 
+- **Resuming work? Start with [`HANDOFF.md`](HANDOFF.md).**
 - Full specification: [`docs/SPEC.md`](docs/SPEC.md)
 - Research & prior-art notes: [`docs/research.md`](docs/research.md)
 - Agent/contributor guidance: [`AGENTS.md`](AGENTS.md)
