@@ -70,5 +70,99 @@ marketing copy. Do not preinstall all four kmods.
 - [ ] ATAK-CIV source — SA multicast ingest behavior
 - [ ] GL-MT3000 ToH + GL.iNet openwrt24 — stock vs upstream package arch
 
+## Hardware preflight — GL-MT3000, run 2026-12-08 (REAL HARDWARE)
+
+`scripts/preflight.sh` executed on the device. Resolves most SPEC "outstanding
+unknowns". Raw dumps are deliberately NOT committed (router config contains the
+upstream Wi-Fi PSK).
+
+### Firmware — NOT stock GL.iNet
+| fact | value |
+|---|---|
+| release | **OpenWrt 25.12.6**, r33311-981c978eff |
+| kernel | 6.12.112 |
+| target / profile | `mediatek/filogic` · `glinet_gl-mt3000` |
+| package arch | `aarch64` (cortex-a53) |
+| built | 2026-10-17 |
+| RAM / overlay free | 496 MB / ~196 MB |
+
+🔴 **Package manager is `apk`, not `opkg`.** OpenWrt 25.x switched. SPEC §11/§14
+assume opkg/IPK — packaging must target **APK** for this unit. There is no
+`/etc/opkg/distfeeds.conf`.
+
+Kernel-module feed path (vermagic-pinned):
+```
+https://downloads.openwrt.org/releases/25.12.6/targets/mediatek/filogic/kmods/6.12.112-1-f0a7348f9cb959e1bf4d0447669b031e/
+```
+
+### GNSS — unknown RESOLVED ✅
+USB `1-1` enumerates as **`1546:01a7` u-blox AG — u-blox 7 GPS/GNSS Receiver**,
+exactly the bench unit's ID. So the UBX-G7020KT dongle uses u-blox's native USB
+interface → **cdc-acm**, not a serial bridge.
+
+🔴 Driver is **absent**: no `cdc-acm` anywhere under `/lib/modules` (only
+`usbcore`), and no `/dev/ttyACM*`. Needs `kmod-usb-acm`. Neither `gpsd` nor
+`ugps` is installed.
+
+### Clock — directly relevant to SPEC §6
+System time was stuck at the **firmware build date (2026-10-17)**, ~7 weeks
+behind, because the router has no RTC and NTP never reached a server. This is
+the concrete justification for "withhold publication until trustworthy UTC is
+available" — and an argument for letting GNSS discipline the clock.
+
+### Networking as found
+- `br-lan` = `192.168.1.1/24`, bridge port `eth1` only; `wan`=`eth0` NO-CARRIER.
+- `wwan` = `phy1-sta0`, DHCP `192.168.1.23/24` from the upstream AP.
+- Firewall zones are correct out of the box: `lan` ACCEPT; `wan` zone contains
+  `wan wan6 wwan` with `masq='1'`; forwarding `lan → wan`.
+- Radios: `radio0` 2.4 GHz **AP**; `radio1` 5 GHz **STA** to upstream (plus a
+  disabled 5 GHz AP). AP+STA split across two radios — the correct arrangement,
+  since one radio can only hold one channel.
+- ✅ `br-lan` carries the MULTICAST flag and IGMP v3 is active — no blocker for
+  `239.2.3.1:6969`.
+
+🔴 **Fatal misconfiguration found: LAN and upstream share `192.168.1.0/24`, and
+both gateways are `192.168.1.1`.** The default route pointed at the router's own
+`br-lan` address:
+```
+default via 192.168.1.1 dev phy1-sta0  src 192.168.1.23
+192.168.1.0/24 dev br-lan    scope link  src 192.168.1.1
+192.168.1.0/24 dev phy1-sta0 scope link  src 192.168.1.23
+```
+Consequences: no internet, DNS `REFUSED` (resolver pointed at itself), no NTP
+(hence the stale clock), and `apk` could not reach the repos. Fix is to move the
+LAN off `192.168.1.0/24`.
+
+## OpenMANET conventions (SPEC §2 — researched 2026-12-08)
+From the local `openmanet-docs` clone (`docs/networking.md`, `docs/hardware/*`):
+
+| item | OpenMANET value |
+|---|---|
+| node 2.4 GHz AP SSID | `openmanet` |
+| mesh addressing | `10.41.0.0/16` |
+| mesh gateway | commonly `10.41.1.1` |
+| fresh-flash address | `10.41.254.1` |
+| safe manual static ranges | `10.41.253.0/24`, `10.41.254.0/24` |
+
+That SSID is their **AP**; `10.41/16` is their **802.11s mesh** space. router-cot
+MVP runs on an ordinary Wi-Fi LAN with no mesh routing (SPEC §1), so we adopt
+neither — naming ours `openmanet` or squatting in `10.41/16` would imply
+interop that does not exist yet. Revisit when SPEC §16 mesh integration starts.
+
 ## Decisions
-(none yet)
+- **D1 (2026-12-08) — AP SSID `chioff-mesh`, open for now.** Not `openmanet`;
+  see above. Open network is a deliberate temporary bench choice, NOT a shipping
+  default. Must be closed before any field use.
+- **D2 (2026-12-08) — LAN subnet `10.73.0.1/24`.** Chosen to avoid collision
+  with common home/upstream ranges (`192.168.0/1/8.x`, `10.0.0.x`) and with
+  OpenMANET's `10.41.0.0/16`. A travel router must not reuse a popular subnet.
+- **D3 (2026-12-08) — packaging targets APK first** for this unit (OpenWrt
+  25.12.6). IPK support per SPEC §14 remains "where practical", not primary.
+
+## Open items
+- [ ] Apply D1/D2, restore routing, confirm NTP sync.
+- [ ] `apk add kmod-usb-acm` → expect `/dev/ttyACM0`; use a
+      `/dev/serial/by-id/` path, never the bare node.
+- [ ] Decide gpsd vs direct NMEA read vs ugps on this image.
+- [ ] Confirm the u-blox 7 actually achieves a fix indoors at Jess's; may need
+      the antenna near a window.
