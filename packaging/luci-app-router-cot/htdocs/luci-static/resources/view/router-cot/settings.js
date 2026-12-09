@@ -285,9 +285,14 @@ return view.extend({
 		o.validate = function(section_id, value) {
 			var autoOpt = this.map.lookupOption('auto_interfaces', section_id);
 			var auto = autoOpt ? autoOpt[0].formvalue(section_id) : '0';
-			var empty = (value === null || value === '' ||
-				(Array.isArray(value) && value.filter(function(v) { return v !== ''; }).length === 0));
-			if (empty && auto !== '1')
+			// LuCI validates a DynamicList one entry at a time, and that
+			// includes the empty "add another" box. `value` therefore says
+			// nothing about whether the list is empty: judged on it alone,
+			// a configured br-lan was reported as "no interface" and the
+			// whole form refused to save. Ask the widget for the list.
+			var list = L.toArray(this.formvalue(section_id)).filter(function(v) { return v !== ''; });
+			var adding = (value !== null && value !== undefined && value !== '');
+			if (list.length === 0 && !adding && auto !== '1')
 				return _('Pick at least one interface, or enable automatic selection.');
 			return true;
 		};
