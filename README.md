@@ -193,11 +193,14 @@ procd maps stdout to `daemon.info` and stderr to `daemon.err`. Routine events
 faults go to stderr.
 
 ```sh
-logread -e router-cot          # everything
-logread -p err -e router-cot   # only things that are actually wrong
+logread -e router-cot                      # everything
+logread -e router-cot | grep daemon.err    # only things that are actually wrong
 ```
 
-If `logread -p err` is quiet, the service is healthy.
+⚠️ Filter on the `daemon.err` text, **not** `logread -p err`. On OpenWrt 25.12
+`logread -p` does not filter — `-p emerg`, `-p err` and `-p debug` all returned
+the identical 1240 lines on the test unit. A quiet `logread -p err` proves
+nothing.
 
 ## Time
 
