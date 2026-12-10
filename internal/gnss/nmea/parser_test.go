@@ -114,6 +114,21 @@ func TestParseDatePivot(t *testing.T) {
 	if _, _, _, ok := parseDate("321326"); ok {
 		t.Error("accepted day 32 / month 13")
 	}
+	if _, _, _, ok := parseDate("310226"); ok {
+		t.Error("accepted invalid calendar date")
+	}
+}
+
+func TestGPSStatusValidity(t *testing.T) {
+	p := NewParser()
+	f := feedAndFlush(t, p, epochGood)[0]
+	if !f.TimeTrusted || f.TimeReceivedAt.IsZero() || !f.SatsUsedValid || !f.SatsInViewValid {
+		t.Fatalf("missing valid status fields: %+v", f)
+	}
+	f = feedAndFlush(t, NewParser(), epochVoid)[0]
+	if f.TimeTrusted || !f.SatsUsedValid || f.SatsUsed != 0 || f.SatsInViewValid {
+		t.Fatalf("incorrect no-fix status fields: %+v", f)
+	}
 }
 
 func TestParserBuildsCompleteFix(t *testing.T) {

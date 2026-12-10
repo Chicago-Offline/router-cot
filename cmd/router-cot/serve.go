@@ -108,6 +108,7 @@ func cmdServe(args []string) int {
 	require3D := fs.Bool("require-3d", report.DefaultRequire3D, "adaptive: do not believe movement reported by a 2D solution")
 
 	dryRun := fs.Bool("dry-run", false, "print the CoT XML instead of transmitting")
+	gpsStatus := fs.Bool("gps-status", false, "expose local GPS status and manual clock setting on the private Unix socket")
 	_ = fs.Parse(args)
 
 	// Two streams, because procd maps them to syslog severities: stdout
@@ -312,6 +313,24 @@ func cmdServe(args []string) int {
 		maxAge: *maxAge,
 		dryRun: *dryRun,
 	}
+	var gps *gpsState
+	if *gpsStatus {
+		gps = &gpsState{static: staticMode, setClock: func(t time.Time) error {
+			err := setSystemClock(t)
+			if err != nil {
+				errLog.Printf("GPS clock setting failed: %v", err)
+			} else {
+				logger.Print("system clock manually set from GPS")
+			}
+			return err
+		}}
+		listener, err := startGPSStatus(ctx, gpsSocketPath, gps, *maxAge)
+		if err != nil {
+			errLog.Printf("GPS status: %v", err)
+			return 1
+		}
+		defer listener.Close()
+	}
 
 	// Telemetry samples on its own goroutine for the same reason the server
 	// link does: a slow reading must never delay a position. The first
@@ -362,7 +381,12 @@ func cmdServe(args []string) int {
 		}
 	}
 
-	err = src.Run(ctx, p.onFix)
+	err = src.Run(ctx, func(f gnss.Fix) {
+		if gps != nil && !staticMode {
+			gps.update(f)
+		}
+		p.onFix(f)
+	})
 	interrupted := ctx.Err() != nil
 	cancel()
 	if takDone != nil {

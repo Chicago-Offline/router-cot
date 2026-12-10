@@ -118,13 +118,15 @@ fi
 LUCI="$REPO/packaging/luci-app-router-cot"
 if rsh "[ -d /www/luci-static/resources/view ]"; then
 	say "==> installing LuCI app"
-	rsh "mkdir -p /www/luci-static/resources/view/router-cot /usr/share/luci/menu.d /usr/share/rpcd/acl.d"
+	rsh "mkdir -p /www/luci-static/resources/view/router-cot /usr/share/luci/menu.d /usr/share/rpcd/acl.d /usr/libexec/rpcd"
 	rsh "cat > /www/luci-static/resources/view/router-cot/settings.js" \
 		< "$LUCI/htdocs/luci-static/resources/view/router-cot/settings.js"
 	rsh "cat > /usr/share/luci/menu.d/luci-app-router-cot.json" \
 		< "$LUCI/root/usr/share/luci/menu.d/luci-app-router-cot.json"
 	rsh "cat > /usr/share/rpcd/acl.d/luci-app-router-cot.json" \
 		< "$LUCI/root/usr/share/rpcd/acl.d/luci-app-router-cot.json"
+	rsh "cat > /usr/libexec/rpcd/router-cot-gps && chmod 0755 /usr/libexec/rpcd/router-cot-gps" \
+		< "$LUCI/root/usr/libexec/rpcd/router-cot-gps"
 	# LuCI caches the menu and rpcd caches the ACLs; neither notices a new
 	# file on its own.
 	rsh "rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null; /etc/init.d/rpcd reload >/dev/null 2>&1; exit 0"

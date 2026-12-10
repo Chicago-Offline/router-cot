@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+
+case "$1:$2" in
+	list:)
+		echo '{"status":{},"set_time":{}}'
+		;;
+	call:status|call:set_time)
+		exec /usr/bin/router-cot gps-rpc "$2"
+		;;
+	*)
+		exit 1
+		;;
+esac

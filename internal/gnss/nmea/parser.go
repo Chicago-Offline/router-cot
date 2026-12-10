@@ -1,6 +1,10 @@
 package nmea
 
-import "github.com/Chicago-Offline/router-cot/internal/gnss"
+import (
+	"time"
+
+	"github.com/Chicago-Offline/router-cot/internal/gnss"
+)
 
 // Parser accumulates sentences into complete fixes.
 //
@@ -23,12 +27,14 @@ import "github.com/Chicago-Offline/router-cot/internal/gnss"
 // The cost is one epoch of latency (1 s at the default rate), which is
 // irrelevant for a beacon that publishes every few seconds.
 type Parser struct {
-	epoch    string // time-of-day key of the epoch being accumulated
-	cur      gnss.Fix
-	haveGGA  bool
-	haveRMC  bool
-	emitted  bool
-	satsView int
+	epoch         string // time-of-day key of the epoch being accumulated
+	cur           gnss.Fix
+	haveGGA       bool
+	haveRMC       bool
+	emitted       bool
+	satsView      int
+	satsViewValid bool
+	satsViewAt    time.Time
 
 	// gsvTotal/gsvSeen track GSV message groups so SatsInView is only
 	// reported from a complete group.
@@ -100,6 +106,7 @@ func (p *Parser) flush() *gnss.Fix {
 	}
 	f := p.cur
 	f.SatsInView = p.satsView
+	f.SatsInViewValid = p.satsViewValid && time.Since(p.satsViewAt) <= 15*time.Second
 	if f.MSLValid && f.GeoidSepValid {
 		f.HAE = f.MSL + f.GeoidSep
 		f.HAEValid = true
@@ -134,6 +141,7 @@ func (p *Parser) applyGGA(s Sentence) {
 	}
 	if n, ok := parseInt(f, 6); ok {
 		p.cur.SatsUsed = n
+		p.cur.SatsUsedValid = n >= 0
 	}
 	if v, ok := parseFloat(f, 7); ok {
 		p.cur.HDOP, p.cur.HDOPValid = v, true
@@ -151,9 +159,11 @@ func (p *Parser) applyRMC(s Sentence) {
 	// 0 time, 1 status, 2 lat, 3 N/S, 4 lon, 5 E/W, 6 speed(kn),
 	// 7 course, 8 date, 9 magvar, 10 magvar E/W, 11 mode
 	status := strings_ToUpper(field(f, 1))
+	positionValid := false
 	if lat, ok := parseLatLon(field(f, 2), field(f, 3)); ok {
 		if lon, ok2 := parseLatLon(field(f, 4), field(f, 5)); ok2 {
 			p.cur.Lat, p.cur.Lon = lat, lon
+			positionValid = true
 		}
 	}
 	if status == "A" {
@@ -172,6 +182,8 @@ func (p *Parser) applyRMC(s Sentence) {
 		if h, mi, sec, ok2 := parseTimeOfDay(field(f, 0)); ok2 {
 			p.cur.Time = combine(y, mo, d, h, mi, sec)
 			p.cur.TimeValid = true
+			p.cur.TimeReceivedAt = time.Now()
+			p.cur.TimeTrusted = status == "A" && positionValid && sec < 60
 		}
 	}
 }
@@ -218,6 +230,8 @@ func (p *Parser) applyGSV(s Sentence) {
 	}
 	if p.gsvTotal > 0 && p.gsvSeen >= p.gsvTotal {
 		p.satsView = p.gsvAccum
+		p.satsViewValid = true
+		p.satsViewAt = time.Now()
 	}
 }
 

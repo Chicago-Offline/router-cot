@@ -27,6 +27,8 @@ func main() {
 		os.Exit(cmdProbe(os.Args[2:]))
 	case "serve":
 		os.Exit(cmdServe(os.Args[2:]))
+	case "gps-rpc":
+		os.Exit(cmdGPSRPC(os.Args[2:]))
 	case "uid":
 		os.Exit(cmdUID(os.Args[2:]))
 	case "interfaces":

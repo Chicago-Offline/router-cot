@@ -33,6 +33,83 @@ var callServiceList = rpc.declare({
 	expect: { '': {} }
 });
 
+var callGPSStatus = rpc.declare({
+	object: 'router-cot-gps',
+	method: 'status',
+	reject: true
+});
+
+var callSetGPSTime = rpc.declare({
+	object: 'router-cot-gps',
+	method: 'set_time',
+	reject: true
+});
+
+function gpsPanel() {
+	var content = E('div', {}, _('Loading GPS status...'));
+	var notice = E('p');
+	var button = E('button', {
+		'class': 'btn',
+		'type': 'button',
+		'disabled': true,
+		'click': function() {
+			if (!window.confirm(_('Set the router system clock from GPS? This affects all services, and NTP may change it again. GPS serial time is approximate.')))
+				return;
+			button.disabled = true;
+			callSetGPSTime().then(function(result) {
+				notice.textContent = result && result.error ? result.error :
+					(result && result.clock_set === true ? _('System clock set from GPS.') :
+						_('GPS clock action returned an invalid response.'));
+				return refresh();
+			}).catch(function(err) {
+				notice.textContent = _('Could not set the system clock: ') + String(err);
+			});
+		}
+	}, _('Set router time from GPS'));
+
+	function refresh() {
+		return callGPSStatus().then(function(r) {
+			if (!r || typeof r !== 'object')
+				throw new Error(_('Invalid GPS status response'));
+			var lines = [];
+			button.disabled = !r.can_set_time;
+			if (r.error) {
+				lines.push(r.error);
+			} else if (r.source === 'static') {
+				lines.push(_('GPS inactive: fixed-position mode is selected.'));
+			} else if (r.state === 'waiting') {
+				lines.push(_('Waiting for recent GPS data.'));
+			} else {
+				lines.push((r.state === 'locked' ? _('GPS lock') : _('No GPS lock')) +
+					(r.mode ? ' (' + r.mode + ')' : ''));
+				lines.push(_('Satellites used / in view: ') +
+					(r.satellites_used == null ? _('unknown') : r.satellites_used) + ' / ' +
+					(r.satellites_in_view == null ? _('unknown') : r.satellites_in_view));
+				if (r.latitude != null && r.longitude != null)
+					lines.push(_('Position: ') + r.latitude.toFixed(7) + ', ' + r.longitude.toFixed(7));
+				if (r.gps_time)
+					lines.push(_('GPS time (UTC): ') + r.gps_time);
+				if (r.state === 'locked' && !r.publishable)
+					lines.push(_('Position is not currently publishable; check router clock skew.'));
+			}
+			while (content.firstChild) content.removeChild(content.firstChild);
+			lines.forEach(function(line) { content.appendChild(E('div', {}, line)); });
+		}).catch(function(err) {
+			button.disabled = true;
+			content.textContent = _('GPS status unavailable: ') + String(err);
+		});
+	}
+
+	poll.add(refresh, 3);
+	refresh();
+	return E('div', { 'class': 'cbi-section' }, [
+		E('h3', {}, _('GPS status')),
+		content,
+		E('p', {}, [ button ]),
+		notice
+	]);
+}
+
 // parseGoDuration converts a Go duration string to seconds.
 //
 // The daemon parses these with time.ParseDuration, so the form has to agree
@@ -439,7 +516,7 @@ return view.extend({
 		o.placeholder = _('automatic');
 
 		return m.render().then(function(rendered) {
-			return E([], [ statusBanner(running, false), rendered ]);
+			return E([], [ statusBanner(running, false), gpsPanel(), rendered ]);
 		});
 	}
 });

@@ -3,6 +3,46 @@
 Working log of upstream findings, license checks, and design decisions.
 Spec requires recording findings here before writing code (SPEC §2).
 
+## GPS status and manual clock setting (2026-12-09)
+
+- The existing NMEA reader owns the receiver; a LuCI status view must consume
+  its fixes rather than open the serial device a second time. Fixes are
+  emitted when the next epoch begins, so using the emission time as the GPS
+  timestamp would set the clock about an epoch late.
+- OpenWrt's rpcd executable-plugin interface calls programs in
+  `/usr/libexec/rpcd` with `list` or `call METHOD` and exchanges JSON.
+  Source: https://openwrt.org/docs/techref/rpcd (search excerpt; direct page
+  was blocked by the site's anti-bot protection). OpenWrt rpcd's upstream
+  `main.c` confirms reload re-execs rpcd and rediscovers plugins; LuCI's
+  `luci.mk` reloads rpcd after package installation. Use a narrowly scoped
+  read/status and write/set-time ACL, not unrestricted executable access.
+- The requested clock action is manual, not a time discipline service. It
+  changes the system clock for every service, can conflict with sysntpd, and
+  is only an approximate serial-NMEA timestamp, not PPS-grade time. Require
+  a recent valid RMC position and dated UTC, do not depend on the possibly
+  wrong wall clock for freshness, and report errors rather than claiming
+  success. An active NTP service may later change the clock.
+- Display no coordinates or lock from an expired fix, and distinguish unknown
+  satellite counts from a reported zero. Static-position mode does not read
+  GPS.
+
+### Hardware verification (2026-12-09)
+
+Deployed the development build on the GL-MT3000, OpenWrt 25.12.6, with the
+u-blox 7 on `/dev/ttyACM0`. The existing configuration and UID file were
+unchanged by SHA-256, and the service resumed publishing after restart.
+The installed rpcd plugin registered both methods. In authenticated LuCI the
+panel displayed a 3D lock, 9 used / 13 visible satellites, position, and
+receiver UTC; coordinates are deliberately not recorded here.
+
+The UI confirmation and manual clock button returned success; the daemon
+logged the clock change. A subsequent read showed system UTC one second
+ahead of the last completed GPS epoch, consistent with epoch buffering.
+sysntpd remained running. This verifies the live path, not precision timing
+or behavior when NTP subsequently adjusts time. Disconnect/reconnect, no-fix,
+stale status, static mode and read-only LuCI access were not exercised on
+hardware; no-fix/stale/static paths have unit tests.
+
 ## Prior art we already own (start here, don't rediscover)
 
 ### Chicago-Offline/dmr-cot (local: `~/src/dmr-cot`, Python)

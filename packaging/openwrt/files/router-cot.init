@@ -103,7 +103,7 @@ start_service() {
 	fi
 
 	procd_open_instance
-	procd_set_param command "$PROG" serve
+	procd_set_param command "$PROG" serve -gps-status
 
 	if [ "$psrc" = static ]; then
 		_opt lat lat

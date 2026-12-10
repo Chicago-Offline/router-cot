@@ -39,6 +39,8 @@ rsh "[ -x /etc/init.d/router-cot ] && { /etc/init.d/router-cot stop; /etc/init.d
 
 say "==> removing files"
 rsh "rm -f /usr/bin/router-cot /etc/init.d/router-cot /lib/upgrade/keep.d/router-cot"
+rsh "rm -f /www/luci-static/resources/view/router-cot/settings.js /usr/share/luci/menu.d/luci-app-router-cot.json /usr/share/rpcd/acl.d/luci-app-router-cot.json /usr/libexec/rpcd/router-cot-gps"
+rsh "if [ -x /etc/init.d/rpcd ]; then /etc/init.d/rpcd reload; fi"
 
 if [ "$PURGE" = 1 ]; then
 	say "==> purging config and node identity"

@@ -71,6 +71,12 @@ is format-agnostic — ipk on 24.10, apk on 25.12.
 Web UI: **LuCI → Services → Router CoT** (tabs: General, Position, Reporting,
 Network, Router info, TAK server, Identity).
 
+The GPS status panel shows lock, satellites used/in view, position and GPS
+UTC while the service is running in GNSS mode. Unknown counts are shown as
+unknown; stale fixes are not displayed as current. Fixed-position mode does
+not open the receiver. The panel is local to authenticated LuCI users and
+does not add GPS information to CoT messages.
+
 Or edit `/etc/config/router-cot` and `/etc/init.d/router-cot restart`. The
 shipped file is annotated; the essentials:
 
@@ -373,6 +379,17 @@ fix whose receiver time disagrees with the host clock in either direction, and
 static mode refuses to publish at all if the host clock has never been set.
 That catches an *unset* clock, not a *wrong* one — OpenWrt seeds from the
 firmware build date, which is undetectable.
+
+When a recent valid GPS fix is available, **Set router time from GPS** in the
+status panel manually sets the system clock. This affects all services,
+including TLS and logs. It is an approximate serial-NMEA reading, not
+precision time synchronization; GPS date errors cannot be independently
+detected without another trusted clock. NTP may subsequently change the clock.
+Nothing is set automatically, and the service does not reconfigure NTP. The
+action is unavailable with a stopped service, stale GPS data or fixed-position
+mode. GPS status and manual clock setting were verified on a physical
+GL-MT3000 with a live fix; disconnect and no-fix UI behavior still need
+hardware testing.
 
 ## Build and test
 

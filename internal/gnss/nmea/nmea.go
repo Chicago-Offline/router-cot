@@ -10,6 +10,7 @@ package nmea
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -97,7 +98,7 @@ func parseFloat(f []string, i int) (float64, bool) {
 		return 0, false
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, false
 	}
 	return v, true
@@ -132,11 +133,11 @@ func parseLatLon(value, hemi string) (float64, bool) {
 	}
 	degDigits := dot - 2
 	deg, err := strconv.ParseFloat(value[:degDigits], 64)
-	if err != nil {
+	if err != nil || math.IsNaN(deg) || math.IsInf(deg, 0) || deg < 0 {
 		return 0, false
 	}
 	min, err := strconv.ParseFloat(value[degDigits:], 64)
-	if err != nil {
+	if err != nil || math.IsNaN(min) || math.IsInf(min, 0) || min < 0 {
 		return 0, false
 	}
 	if min >= 60 {
@@ -169,10 +170,10 @@ func parseTimeOfDay(s string) (h, m int, sec float64, ok bool) {
 	hh, err1 := strconv.Atoi(s[0:2])
 	mm, err2 := strconv.Atoi(s[2:4])
 	ss, err3 := strconv.ParseFloat(s[4:], 64)
-	if err1 != nil || err2 != nil || err3 != nil {
+	if err1 != nil || err2 != nil || err3 != nil || math.IsNaN(ss) || math.IsInf(ss, 0) {
 		return 0, 0, 0, false
 	}
-	if hh > 23 || mm > 59 || ss >= 61 {
+	if hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss >= 61 {
 		return 0, 0, 0, false
 	}
 	return hh, mm, ss, true
@@ -199,6 +200,10 @@ func parseDate(s string) (y, m, d int, ok bool) {
 	year := 2000 + yy
 	if yy >= 80 {
 		year = 1900 + yy
+	}
+	date := time.Date(year, time.Month(mm), dd, 0, 0, 0, 0, time.UTC)
+	if date.Year() != year || int(date.Month()) != mm || date.Day() != dd {
+		return 0, 0, 0, false
 	}
 	return year, mm, dd, true
 }

@@ -55,6 +55,10 @@ type Fix struct {
 	// Time is the receiver's UTC timestamp for this solution.
 	Time      time.Time
 	TimeValid bool
+	// TimeReceivedAt is the host monotonic time at which the RMC timestamp
+	// arrived. TimeTrusted requires an active RMC with position and date.
+	TimeReceivedAt time.Time
+	TimeTrusted    bool
 
 	// Lat and Lon are decimal degrees, WGS-84. Only meaningful when Valid.
 	Lat float64
@@ -95,8 +99,10 @@ type Fix struct {
 	PDOP, HDOP, VDOP                float64
 	PDOPValid, HDOPValid, VDOPValid bool
 
-	SatsUsed   int
-	SatsInView int
+	SatsUsed        int
+	SatsUsedValid   bool
+	SatsInView      int
+	SatsInViewValid bool
 
 	// EPH and EPV are 1-sigma horizontal/vertical position error estimates in
 	// metres, when the provider actually reports them (gpsd does; raw NMEA

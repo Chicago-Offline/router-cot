@@ -8,6 +8,9 @@
       "ubus": {
         "service": [
           "list"
+        ],
+        "router-cot-gps": [
+          "status"
         ]
       },
       "file": {
@@ -26,6 +29,9 @@
       "ubus": {
         "service": [
           "event"
+        ],
+        "router-cot-gps": [
+          "set_time"
         ]
       },
       "cgi-io": [
