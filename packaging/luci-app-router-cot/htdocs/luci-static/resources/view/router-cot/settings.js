@@ -53,7 +53,7 @@ function gpsPanel() {
 		'type': 'button',
 		'disabled': true,
 		'click': function() {
-			if (!window.confirm(_('Set the router system clock from GPS? This affects all services, and NTP may change it again. GPS serial time is approximate.')))
+			if (!window.confirm(_('Set the router system clock from GPS? This affects all services, and NTP may change it again. GPS time is approximate.')))
 				return;
 			button.disabled = true;
 			callSetGPSTime().then(function(result) {
@@ -202,10 +202,21 @@ return view.extend({
 		/* ---------------- Position ---------------- */
 
 		o = s.taboption('position', form.ListValue, 'position_source', _('Position source'));
-		o.value('gnss', _('GNSS receiver'));
+		o.value('gnss', _('GNSS receiver (direct NMEA)'));
+		o.value('gpsd', _('GPSD (shared receiver)'));
 		o.value('static', _('Fixed coordinates'));
 		o.default = 'gnss';
 		o.description = _('A fixed position is reported as how=h-e (human entered) rather than m-g (machine, GPS), so clients can tell an asserted position from a measured one.');
+
+		o = s.taboption('position', form.Value, 'gpsd_address', _('GPSD address'),
+			_('GPSD TCP address, host:port. Configure and start GPSD separately; it owns the receiver.'));
+		o.depends('position_source', 'gpsd');
+		o.placeholder = '127.0.0.1:2947';
+
+		o = s.taboption('position', form.Value, 'gpsd_device', _('GPSD device'),
+			_('Optional GPSD device path. When empty, the first device reported is used until reconnect.'));
+		o.depends('position_source', 'gpsd');
+		o.placeholder = '/dev/ttyACM0';
 
 		o = s.taboption('position', form.Value, 'usb_id', _('USB id'),
 			_('Select the receiver by USB vendor:product, e.g. 1546:01a7. Preferred over a device path: it survives the receiver moving between /dev/ttyACM0 and /dev/ttyACM1.'));
@@ -268,6 +279,8 @@ return view.extend({
 			var source = this.map.lookupOption('position_source', section_id);
 			if (value === 'power-cycle' && source && source[0].formvalue(section_id) === 'static')
 				return _('USB power saving requires a USB GPS, not a fixed position.');
+			if (value === 'power-cycle' && source && source[0].formvalue(section_id) === 'gpsd')
+				return _('USB power saving cannot be used with a shared GPSD receiver.');
 			return true;
 		};
 

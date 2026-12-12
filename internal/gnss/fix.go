@@ -35,6 +35,7 @@ func (m Mode) String() string {
 type Quality int
 
 const (
+	QualityUnknown   Quality = -1
 	QualityInvalid   Quality = 0
 	QualityGPS       Quality = 1
 	QualityDGPS      Quality = 2
@@ -55,8 +56,8 @@ type Fix struct {
 	// Time is the receiver's UTC timestamp for this solution.
 	Time      time.Time
 	TimeValid bool
-	// TimeReceivedAt is the host monotonic time at which the RMC timestamp
-	// arrived. TimeTrusted requires an active RMC with position and date.
+	// TimeReceivedAt is the host monotonic time at which the provider's
+	// trusted receiver timestamp arrived.
 	TimeReceivedAt time.Time
 	TimeTrusted    bool
 
@@ -104,9 +105,9 @@ type Fix struct {
 	SatsInView      int
 	SatsInViewValid bool
 
-	// EPH and EPV are 1-sigma horizontal/vertical position error estimates in
-	// metres, when the provider actually reports them (gpsd does; raw NMEA
-	// does not). See D5 in docs/research.md: we do not synthesise these from
+	// EPH and EPV are horizontal/vertical position error estimates in metres,
+	// when the provider reports them. GPSD's confidence level is unspecified.
+	// See D5 in docs/research.md: we do not synthesise these from
 	// HDOP, because that requires inventing a UERE.
 	EPH      float64
 	EPHValid bool

@@ -3,6 +3,43 @@
 Working log of upstream findings, license checks, and design decisions.
 Spec requires recording findings here before writing code (SPEC §2).
 
+## Shared GPSD source (2026-12-12)
+
+- OpenWrt packages' [GPSD Makefile](https://github.com/openwrt/packages/blob/master/utils/gpsd/Makefile)
+  identifies GPSD 3.26.1 as BSD-3-Clause and provides `gpsd`, `gpsd-utils`
+  and `gpsd-clients`. Its [UCI defaults](https://github.com/openwrt/packages/blob/master/utils/gpsd/files/gpsd.config)
+  disable the service and name `/dev/ttyUSB0`; the [procd script](https://github.com/openwrt/packages/blob/master/utils/gpsd/files/gpsd.init)
+  runs it with `-n`, listens locally by default and supports a device list.
+  Feed versions and actual installed configuration may differ.
+- The sibling openmanet-wifi meta-package depends on `gpsd`; its pinned
+  OpenMANET daemon connects to localhost:2947. That daemon is GPL-3.0; no
+  OpenMANET code is reused. Router-cot's client is independently implemented
+  with the Go standard library using the published GPSD protocol.
+- [GPSD JSON protocol](https://gpsd.gitlab.io/gpsd/gpsd_json.html):
+  WATCH enables streaming; TPV fields other than class and mode are optional,
+  reports can be split per epoch, and SKY has satellite counts and DOP.
+  `altHAE` and `altMSL` are distinct; deprecated `alt` is undefined. Error
+  estimates have uncertain confidence and may be GPSD-computed. GPSD advises
+  verifying three consecutive 3D fixes before trusting UTC, and even then
+  leap seconds may be uncertain.
+- SKY's `nSat`/`uSat` are optional; its `satellites` array carries PRN and
+  `used` flags and may contain more than one signal per satellite. Count
+  distinct reported PRNs when explicit counts are absent, and leave counts
+  unknown if the array lacks the information required. GPSD's sky view can
+  itself be incomplete, so these are counts of its reported view, not a
+  guarantee that all constellations were included.
+- Preserve direct NMEA as the existing default. GPSD is opt-in; it owns the
+  receiver, and shared GPSD mode cannot power-cycle the USB controller.
+  GPSD is external, not installed or configured by router-cot. Physical
+  coexistence with OpenMANET and receiver/restart behavior remain unverified.
+- Integration test on the development machine: OpenWrt 25.12.6 container,
+  OpenWrt GPSD 3.26.1, synthetic NMEA TCP input, and two concurrent GPSD
+  clients. The independent client received TPV and SKY and router-cot
+  produced CoT in dry-run mode. This is not a physical router, receiver, or
+  OpenMANET coexistence test. Mock-server tests cover GPSD reconnect and
+  clearing the fix. macOS GPSD 3.28 failed to serve reports in this
+  environment after shared-memory errors, so it was not used as validation.
+
 ## GPS status and manual clock setting (2026-12-09)
 
 - The existing NMEA reader owns the receiver; a LuCI status view must consume

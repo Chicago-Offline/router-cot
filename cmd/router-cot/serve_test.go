@@ -24,6 +24,7 @@ func TestEncodeDropsTelemetryRatherThanFragment(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "proc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := os.WriteFile(filepath.Join(root, "proc/uptime"), []byte("3199.56 6285.82\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -74,5 +75,23 @@ func TestEncodeDropsTelemetryRatherThanFragment(t *testing.T) {
 	}
 	if errOut.Len() != 0 {
 		t.Errorf("repeated: %q", errOut.String())
+	}
+}
+
+func TestGPSDRejectsConflictingConfiguration(t *testing.T) {
+	tests := [][]string{
+		{"-gnss-provider", "invalid"},
+		{"-gnss-provider", "gpsd", "-gpsd-address", "bad-address"},
+		{"-gnss-provider", "gpsd", "-device", "/dev/ttyACM0"},
+		{"-gnss-provider", "gpsd", "-usb-id", "1546:01a7"},
+		{"-gnss-provider", "gpsd", "-lat", "41", "-lon", "-87"},
+		{"-gnss-provider", "gpsd", "-strategy", "power-cycle", "-stale", "10m"},
+		{"-gpsd-device", "/dev/ttyACM0"},
+	}
+	for _, args := range tests {
+		args = append(args, "-uid-file", filepath.Join(t.TempDir(), "uid"), "-dry-run")
+		if got := cmdServe(args); got != 2 {
+			t.Errorf("%v: exit %d, want 2", args, got)
+		}
 	}
 }

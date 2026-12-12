@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Chicago-Offline/router-cot/internal/cot"
 	"github.com/Chicago-Offline/router-cot/internal/gnss"
+	"github.com/Chicago-Offline/router-cot/internal/gnss/gpsd"
 	"github.com/Chicago-Offline/router-cot/internal/gnss/nmea"
 	"github.com/Chicago-Offline/router-cot/internal/gnss/static"
 	"github.com/Chicago-Offline/router-cot/internal/identity"
@@ -50,6 +52,9 @@ func cmdServe(args []string) int {
 	device := fs.String("device", "", "explicit device path, e.g. /dev/ttyACM0")
 	usbID := fs.String("usb-id", "", "select receiver by USB id, e.g. 1546:01a7")
 	usbSerial := fs.String("usb-serial", "", "select receiver by USB iSerial")
+	gnssProvider := fs.String("gnss-provider", "nmea", "GNSS provider: nmea or gpsd")
+	gpsdAddress := fs.String("gpsd-address", gpsd.DefaultAddress, "GPSD TCP address (host:port)")
+	gpsdDevice := fs.String("gpsd-device", "", "GPSD device path (optional; first device if unset)")
 
 	// Destination.
 	var ifaces, excludes, unicast repeatable
@@ -190,6 +195,27 @@ func cmdServe(args []string) int {
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 
 	staticMode := set["lat"] || set["lon"] || set["hae"]
+	if *gnssProvider != "nmea" && *gnssProvider != "gpsd" {
+		errLog.Print("error: -gnss-provider must be nmea or gpsd")
+		return 2
+	}
+	if *gnssProvider == "gpsd" {
+		if _, _, err := net.SplitHostPort(*gpsdAddress); err != nil {
+			errLog.Printf("error: -gpsd-address must be host:port: %v", err)
+			return 2
+		}
+		if staticMode || *device != "" || *usbID != "" || *usbSerial != "" {
+			errLog.Print("error: GPSD cannot be combined with fixed coordinates or direct receiver selectors")
+			return 2
+		}
+		if rc.Mode == report.ModePowerCycle {
+			errLog.Print("error: GPSD cannot be combined with USB power cycling; the receiver is shared")
+			return 2
+		}
+	} else if set["gpsd-address"] || set["gpsd-device"] {
+		errLog.Print("error: GPSD options require -gnss-provider gpsd")
+		return 2
+	}
 	if staticMode && !(set["lat"] && set["lon"]) {
 		errLog.Print("error: -lat and -lon must be given together")
 		return 2
@@ -395,6 +421,12 @@ func cmdServe(args []string) int {
 			return 2
 		}
 		src = st
+	} else if *gnssProvider == "gpsd" {
+		src = &gpsd.Reader{
+			Address: *gpsdAddress,
+			Device:  *gpsdDevice,
+			OnEvent: func(m string) { logger.Printf("gnss: %s", m) },
+		}
 	} else {
 		src = &nmea.Reader{
 			Selector: nmea.Selector{Path: *device, VIDPID: *usbID, Serial: *usbSerial},

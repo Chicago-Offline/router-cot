@@ -91,6 +91,10 @@ start_service() {
 	# exclusive in the daemon, so the two branches must not both emit.
 	local psrc
 	config_get psrc main position_source gnss
+	case "$psrc" in
+		gnss|gpsd|static) ;;
+		*) logger -t "$NAME" -p daemon.err "refusing to start: unknown position_source $psrc"; return 1 ;;
+	esac
 
 	if [ "$psrc" = static ]; then
 		local lat lon
@@ -109,6 +113,10 @@ start_service() {
 		_opt lat lat
 		_opt lon lon
 		_opt hae hae
+	elif [ "$psrc" = gpsd ]; then
+		procd_append_param command -gnss-provider gpsd
+		_opt gpsd-address gpsd_address
+		_opt gpsd-device gpsd_device
 	else
 		_opt device device
 		_opt usb-id usb_id

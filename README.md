@@ -29,8 +29,8 @@ path, including certificate enrolment, is verified against a real TAK Server.
 ## How it works
 
 ```
- USB GNSS (NMEA)  ─┐                                 ┌─→  UDP 239.2.3.1:6969 (TTL 1)  ─→  ATAK
-                   ├─→  gnss.Fix  ─→  CoT 2.0 XML  ──┤     pinned to a named interface
+ USB GNSS (NMEA)  ─┐
+ GPSD client      ─┼─→  gnss.Fix  ─→  CoT 2.0 XML  ──┬─→  UDP 239.2.3.1:6969 (TTL 1)  ─→  ATAK
  fixed lat/lon    ─┘                                 └─→  TLS/TCP stream  ─→  TAK server (optional, WAN)
 ```
 
@@ -84,7 +84,7 @@ shipped file is annotated; the essentials:
 config router-cot 'main'
 	option enabled '0'              # safety interlock — ships off
 	list   interface 'br-lan'       # REQUIRED, no default
-	option position_source 'gnss'   # or 'static'
+	option position_source 'gnss'   # or 'gpsd' or 'static'
 	option callsign ''              # defaults to hostname
 	option group '239.2.3.1'
 	option port '6969'
@@ -96,6 +96,41 @@ config router-cot 'main'
 	option type 'a-f-G-E-S'
 	option how 'm-g'
 ```
+
+### Sharing a receiver through GPSD
+
+Select **GPSD (shared receiver)** under LuCI → Position, or set
+`option position_source 'gpsd'` in `/etc/config/router-cot`. The daemon
+connects to `127.0.0.1:2947` by default; `option gpsd_address` changes the
+TCP `host:port` and `option gpsd_device` optionally selects a GPSD device
+path. GPSD's TCP stream is not encrypted or authenticated, so use the local
+default or a trusted network. For systemd or standalone use, the equivalent is
+`-gnss-provider gpsd` with optional `-gpsd-address` and `-gpsd-device`.
+Without a device selection, the first device reported is used until GPSD
+reconnects; explicitly select one when multiple receivers are present.
+
+Install, configure and start GPSD separately using the packages and service
+configuration for your OpenWrt release. OpenWrt's current package ships
+disabled with `/dev/ttyUSB0` as its example device; configure the actual
+receiver (for example `/dev/ttyACM0`) and check its configuration before
+starting it. OpenWrt may not provide `/dev/serial/by-id/`. Keep GPSD local
+unless remote access is explicitly needed. The openmanet-wifi meta-package
+already depends on GPSD and openmanetd connects to it. Do not run direct
+NMEA readers against the same serial port. `router-cot probe` is a direct
+reader too; use a GPSD client such as `gpspipe` for shared diagnostics.
+
+GPSD mode reconnects after a server restart, withholds invalid or expired
+fixes, and requires three distinct consecutive 3D fixes before trusting
+receiver UTC. GPSD warns that leap seconds can still be wrong. GPSD reports
+without a device identifier or without time and both coordinates in the same
+TPV are not used; altitude and accuracy are included only when reported.
+GPSD accuracy estimates may be calculated by GPSD and their confidence
+level is not guaranteed. Satellite counts describe GPSD's reported sky
+view, which can be incomplete. The `power-cycle` strategy is prohibited with
+GPSD because shutting off the receiver would interrupt every client.
+OpenMANET and router-cot can both emit position messages; review their
+output settings if duplicate markers are undesirable. Coexistence has not
+yet been tested on physical OpenWrt hardware.
 
 Two things the service refuses to do:
 
@@ -288,8 +323,8 @@ always the CoT unknown sentinel `9999999`. Accuracy is never asserted in static
 mode, and altitude is omitted entirely rather than guessed.
 
 GNSS fixes get `how=m-g` and `geopointsrc="GPS"`, with `ce`/`le` filled in only
-when the receiver actually reports them. EPH/EPV are **never** synthesized from
-DOP.
+when the provider reports them. Router-cot does not synthesize EPH/EPV from
+DOP; GPSD may calculate its own estimates.
 
 ### Router telemetry
 
@@ -413,7 +448,7 @@ firmware build date, which is undetectable.
 
 When a recent valid GPS fix is available, **Set router time from GPS** in the
 status panel manually sets the system clock. This affects all services,
-including TLS and logs. It is an approximate serial-NMEA reading, not
+including TLS and logs. It is an approximate GNSS reading, not
 precision time synchronization; GPS date errors cannot be independently
 detected without another trusted clock. NTP may subsequently change the clock.
 Nothing is set automatically, and the service does not reconfigure NTP. The
