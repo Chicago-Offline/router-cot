@@ -129,8 +129,9 @@ level is not guaranteed. Satellite counts describe GPSD's reported sky
 view, which can be incomplete. The `power-cycle` strategy is prohibited with
 GPSD because shutting off the receiver would interrupt every client.
 OpenMANET and router-cot can both emit position messages; review their
-output settings if duplicate markers are undesirable. Coexistence has not
-yet been tested on physical OpenWrt hardware.
+output settings if duplicate markers are undesirable. On the GL-MT3000,
+router-cot and a second GPSD client were tested on hardware; the current
+openmanet-wifi build does not enable OpenMANET GNSS on this board.
 
 Two things the service refuses to do:
 

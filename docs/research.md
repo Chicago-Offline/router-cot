@@ -40,6 +40,24 @@ Spec requires recording findings here before writing code (SPEC §2).
   clearing the fix. macOS GPSD 3.28 failed to serve reports in this
   environment after shared-memory errors, so it was not used as validation.
 
+### Physical GPSD validation (2026-12-12)
+
+- Physical GL-MT3000 `CHIOFF-RTR-01`, OpenWrt 25.12.6:
+  deployed router-cot `b9eb1ca`, enabled GPSD on localhost with the u-blox 7
+  at `/dev/ttyACM0`, and changed router-cot to GPSD. The UID file was
+  unchanged. Router-cot showed a publishable 3D fix and logged a successful
+  CoT send on the configured mesh interface. A second GPSD client
+  concurrently received TPV reports. ATAK display, reboot and USB
+  unplug/replug were not tested.
+- OpenMANET 1.4.0 remained running after a daemon restart but did not connect
+  to GPSD. The pinned upstream
+  [GNSS initialization](https://github.com/OpenMANET/openmanetd/blob/5ea9af067da2f95bc59ffa2aa4661845375f6a15/internal/openmanet/openmanet.go)
+  is gated by board support, and its
+  [supported-board list](https://github.com/OpenMANET/openmanetd/blob/5ea9af067da2f95bc59ffa2aa4661845375f6a15/internal/util/board/supported_features.go)
+  does not include GL-MT3000. Shutdown of the old daemon logged a nil GPS
+  service panic; the replacement process started. Fixing OpenMANET's board
+  support requires a separate change to openmanet-wifi.
+
 ## GPS status and manual clock setting (2026-12-09)
 
 - The existing NMEA reader owns the receiver; a LuCI status view must consume
