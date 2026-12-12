@@ -47,6 +47,12 @@ func (s *gpsState) update(f gnss.Fix) {
 	s.fix, s.received = f, time.Now()
 }
 
+func (s *gpsState) clear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fix, s.received = gnss.Fix{}, time.Time{}
+}
+
 func (s *gpsState) response(now time.Time, maxAge time.Duration, set bool) gpsResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -29,6 +29,8 @@ const (
 	ModeInterval Mode = "interval"
 	// ModeAdaptive publishes on movement, course change, or heartbeat.
 	ModeAdaptive Mode = "adaptive"
+	// ModePowerCycle publishes once per powered GPS acquisition.
+	ModePowerCycle Mode = "power-cycle"
 )
 
 // Defaults. MoveMetres and TurnDegrees are deliberately coarse: see
@@ -135,9 +137,9 @@ var ErrUnknownMode = errors.New("unknown reporting strategy")
 // Validate reports whether the configuration can be run.
 func (c Config) Validate() error {
 	switch c.Mode {
-	case ModeInterval, ModeAdaptive:
+	case ModeInterval, ModeAdaptive, ModePowerCycle:
 	default:
-		return fmt.Errorf("%w %q (want %q or %q)", ErrUnknownMode, c.Mode, ModeInterval, ModeAdaptive)
+		return fmt.Errorf("%w %q (want %q, %q or %q)", ErrUnknownMode, c.Mode, ModeInterval, ModeAdaptive, ModePowerCycle)
 	}
 	if c.MinInterval <= 0 {
 		return errors.New("minimum interval must be positive")

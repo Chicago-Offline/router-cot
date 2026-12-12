@@ -43,6 +43,48 @@ or behavior when NTP subsequently adjusts time. Disconnect/reconnect, no-fix,
 stale status, static mode and read-only LuCI access were not exercised on
 hardware; no-fix/stale/static paths have unit tests.
 
+## GL-MT3000 USB GPS power test (2026-12-12)
+
+- On the physical `CHIOFF-RTR-01`, OpenWrt 25.12.6, the u-blox 7
+  (`1546:01a7`) was the only attached USB device. SSH reached the router via
+  Ethernet. The `xhci-mtk` driver owned the `usb_vbus` regulator, which was
+  enabled with one user; GPIO 12 was claimed by the regulator.
+- A guarded test unbound platform device `11200000.usb` from `xhci-mtk` for
+  approximately 15 seconds, then rebound it. While unbound, the regulator
+  reported `disabled`, its user count was zero, GPIO 12 read low, and
+  `/dev/ttyACM0` disappeared. After rebind, the regulator reported `enabled`,
+  the GPS re-enumerated, and router-cot reopened it. A publishable locked fix
+  was observed at the 25-second poll after rebind; the previous poll at
+  20 seconds was no-fix. The service remained running. This was one test,
+  not a fix-time guarantee, and VBUS voltage and current were not measured.
+- A second guarded cycle held the controller off for 60 seconds. Eric
+  observed the GPS LED turn off. After rebind, the regulator was enabled
+  and a publishable locked fix was observed at the 15-second poll; the
+  10-second poll was no-fix. The service remained running.
+- Unbinding affects the entire USB controller and all its devices, not just
+  the GPS. The regulator attributes are read-only; do not fight the kernel
+  for its GPIO. Any automated design needs reliable restoration after
+  failures, hardware checks, bounded acquisition, and an explicit policy for
+  stale positions; no persistent configuration was changed in this test.
+- The [u-blox 7 receiver protocol specification](https://content.u-blox.com/sites/default/files/products/documents/u-blox7-V14_ReceiverDescriptionProtocolSpec_%28GPS.G7-SW-12001%29_Public.pdf)
+  section 11 describes cyclic tracking for 1-10 second updates and ON/OFF
+  operation for longer periods, configured with UBX-CFG-RXM and UBX-CFG-PM2.
+  It says power-save mode cannot be selected when GLONASS processing is
+  configured. Actual receiver firmware, configuration, USB behavior and
+  current savings remain unverified. No receiver settings were changed.
+- Reporting strategy decisions (Eric, 2026-12-12): support the GL-MT3000
+  only, wait the configured interval after an acquisition attempt finishes,
+  and turn off and retry after a configurable acquisition timeout. Preserve
+  fix validity and stale semantics and restore USB on service shutdown.
+- The new strategy's simulated acquisition, timeout, retry, extra-device and
+  guard-failure tests passed both on the development Mac and as a Linux
+  ARM64 test binary on `CHIOFF-RTR-01`. These tests use mock power controls;
+  they did not deploy or exercise the new strategy's power switching or crash
+  recovery on physical hardware. A separate opt-in hardware test verified
+  regulator discovery, lock acquisition and guard startup/shutdown with USB
+  already on; it did not switch power or test crash recovery. The existing
+  router service stayed running.
+
 ## Prior art we already own (start here, don't rediscover)
 
 ### Chicago-Offline/dmr-cot (local: `~/src/dmr-cot`, Python)

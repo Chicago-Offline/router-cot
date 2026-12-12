@@ -109,6 +109,13 @@ Resolve logical OpenWrt network names to runtime Linux interfaces using supporte
 ## 10. Publication behavior
 Publish immediately on valid fix, then every 10 seconds. Default stale interval 60 seconds and maximum fix age 30 seconds. Stop publishing expired fixes; resume automatically when valid positioning returns. Maintain the same UID to update one marker. Never refresh stale timestamps for invalid fixes. Adaptive movement-based intervals are future work.
 
+The optional `power-cycle` reporting strategy is restricted to the
+GL-MT3000. It powers the USB host for a bounded acquisition and publication
+attempt, then powers it off for the configured interval, including after a
+timeout. It must restore the host on shutdown and attempt recovery on a
+daemon crash. It must not publish expired fixes; repeated failures can make
+the last marker stale. Switching the host affects every USB device.
+
 ## 11. OpenWrt integration
 Provide native package, binary, UCI configuration, procd init script, enable/disable, restart, reload, correct dependencies and clean uninstall. Use system logging (`logread -e router-cot`). Support `/etc/init.d/router-cot enable|start|stop|restart` and CLI commands `version`, `diagnose`, `status`, `validate-config`, `test-send`, `run`. Test-send requires explicit simulated position or valid fix; clearly label simulated markers. Do not automatically modify firewall, wireless, DHCP or mesh configuration.
 

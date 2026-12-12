@@ -141,6 +141,7 @@ start_service() {
 	# inert: the daemon never reads UCI, so a field added to the LuCI form
 	# and nowhere else silently does nothing (D9).
 	_opt strategy strategy
+	_opt acquire-timeout acquire_timeout
 	_opt max-interval max_interval
 	_opt move-threshold move_threshold
 	_opt turn-threshold turn_threshold

@@ -13,6 +13,7 @@ import (
 
 	"github.com/Chicago-Offline/router-cot/internal/gnss"
 	"github.com/Chicago-Offline/router-cot/internal/gnss/nmea"
+	"github.com/Chicago-Offline/router-cot/internal/usbpower"
 )
 
 func main() {
@@ -21,6 +22,13 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "usb-power-guard":
+		signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		if err := usbpower.Guard(); err != nil {
+			fmt.Fprintln(os.Stderr, "USB recovery guard:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "devices":
 		os.Exit(cmdDevices(os.Args[2:]))
 	case "probe":

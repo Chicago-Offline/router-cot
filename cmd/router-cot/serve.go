@@ -22,6 +22,7 @@ import (
 	"github.com/Chicago-Offline/router-cot/internal/takserver"
 	"github.com/Chicago-Offline/router-cot/internal/telemetry"
 	"github.com/Chicago-Offline/router-cot/internal/transport"
+	"github.com/Chicago-Offline/router-cot/internal/usbpower"
 )
 
 // version is stamped at build time with -ldflags "-X main.version=...".
@@ -99,7 +100,8 @@ func cmdServe(args []string) int {
 	interval := fs.Duration("interval", report.DefaultMinInterval, "minimum time between published events (the publication period in -strategy interval)")
 	stale := fs.Duration("stale", time.Minute, "how long ATAK should keep the marker after the event time")
 	maxAge := fs.Duration("max-age", time.Minute, "reject a fix whose receiver time differs from host time by more than this")
-	strategy := fs.String("strategy", string(report.ModeInterval), "when to publish: interval or adaptive")
+	strategy := fs.String("strategy", string(report.ModeInterval), "when to publish: interval, adaptive or power-cycle")
+	acquireTimeout := fs.Duration("acquire-timeout", 2*time.Minute, "power-cycle: maximum time to acquire and publish a fix")
 	maxInterval := fs.Duration("max-interval", report.DefaultMaxInterval, "adaptive: publish at least this often even when nothing changed")
 	moveMetres := fs.Float64("move-threshold", report.DefaultMoveMetres, "adaptive: metres from the last published position that trigger a report (0 disables)")
 	turnDegrees := fs.Float64("turn-threshold", report.DefaultTurnDegrees, "adaptive: course change in degrees that triggers a report (0 disables)")
@@ -123,6 +125,10 @@ func cmdServe(args []string) int {
 
 	if *interval <= 0 {
 		errLog.Print("error: -interval must be positive")
+		return 2
+	}
+	if *acquireTimeout <= 0 {
+		errLog.Print("error: -acquire-timeout must be positive")
 		return 2
 	}
 
@@ -157,6 +163,13 @@ func cmdServe(args []string) int {
 	if rc.Mode == report.ModeAdaptive {
 		gap, gapFlag = *maxInterval, "-max-interval"
 	}
+	if rc.Mode == report.ModePowerCycle {
+		if *interval > time.Duration(math.MaxInt64)-*acquireTimeout {
+			errLog.Print("error: interval plus acquisition timeout is too large")
+			return 2
+		}
+		gap, gapFlag = *interval+*acquireTimeout, "-interval plus -acquire-timeout"
+	}
 	if *stale <= gap {
 		errLog.Printf("error: -stale (%s) must exceed %s (%s), or the marker expires between updates", *stale, gapFlag, gap)
 		return 2
@@ -183,6 +196,14 @@ func cmdServe(args []string) int {
 	}
 	if staticMode && (*device != "" || *usbID != "" || *usbSerial != "") {
 		errLog.Print("error: a fixed position and a receiver selector are mutually exclusive; pick one")
+		return 2
+	}
+	if staticMode && rc.Mode == report.ModePowerCycle {
+		errLog.Print("error: power-cycle requires a USB GNSS receiver, not a fixed position")
+		return 2
+	}
+	if *dryRun && rc.Mode == report.ModePowerCycle {
+		errLog.Print("error: -dry-run cannot be combined with USB power cycling")
 		return 2
 	}
 
@@ -381,18 +402,40 @@ func cmdServe(args []string) int {
 		}
 	}
 
-	err = src.Run(ctx, func(f gnss.Fix) {
+	onFix := func(f gnss.Fix) {
 		if gps != nil && !staticMode {
 			gps.update(f)
 		}
 		p.onFix(f)
-	})
+	}
+	var recoveryErr error
+	if rc.Mode == report.ModePowerCycle {
+		var power *usbpower.Controller
+		power, err = usbpower.New()
+		if err == nil {
+			err = runPowerCycles(ctx, src, func(f gnss.Fix) bool {
+				if gps != nil {
+					gps.update(f)
+				}
+				return p.onFix(f)
+			}, func() error {
+				return checkUSBDevices(nmea.Selector{Path: *device, VIDPID: *usbID, Serial: *usbSerial})
+			}, statusPower{cyclePower: power, gps: gps}, *interval, *acquireTimeout, logger, errLog)
+			recoveryErr = power.Close()
+		}
+	} else {
+		err = src.Run(ctx, onFix)
+	}
 	interrupted := ctx.Err() != nil
 	cancel()
 	if takDone != nil {
 		<-takDone
 	}
 	p.summary()
+	if recoveryErr != nil {
+		errLog.Printf("USB power recovery failed: %v", recoveryErr)
+		return 1
+	}
 	if err != nil && !interrupted {
 		errLog.Printf("position source stopped: %v", err)
 		return 1
@@ -469,33 +512,33 @@ func (p *publisher) encode(ev *cot.Event) ([]byte, error) {
 	return full, nil
 }
 
-func (p *publisher) onFix(f gnss.Fix) {
+func (p *publisher) onFix(f gnss.Fix) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	now := time.Now().UTC()
 	d := p.gate.Decide(f, now)
 	if !d.Publish {
-		return
+		return false
 	}
 
 	ev, err := cot.FromFix(f, p.cfg, now, p.maxAge)
 	if err != nil {
 		p.skipped++
 		p.note(p.logger, "withheld", err.Error())
-		return
+		return false
 	}
 	payload, err := p.encode(ev)
 	if err != nil {
 		p.failed++
 		p.errLog.Printf("marshal: %v", err)
-		return
+		return false
 	}
 
 	if p.dryRun {
 		fmt.Println(string(payload))
 		p.accept(f, now, d)
-		return
+		return true
 	}
 
 	// Local delivery is synchronous and decides whether this counts as a
@@ -522,7 +565,7 @@ func (p *publisher) onFix(f gnss.Fix) {
 		}
 	}
 	if !delivered {
-		return
+		return false
 	}
 	p.accept(f, now, d)
 	if len(res.Failed) > 0 {
@@ -531,6 +574,7 @@ func (p *publisher) onFix(f gnss.Fix) {
 	if p.sent == 1 {
 		p.logger.Printf("first event published: %s (%d bytes, %s)", ev.UID, len(payload), res)
 	}
+	return true
 }
 
 // accept records a successful publication. Only transmitted positions advance

@@ -11,8 +11,8 @@ upstream TAK server over TLS; that is the one destination designed to leave
 the local network, and it is off unless you turn it on.
 
 **Hardware target:** GL.iNet GL-MT3000 "Beryl AX" (`mediatek/filogic`, profile
-`glinet_gl-mt3000`, `aarch64_cortex-a53`), OpenWrt 25.12. Nothing in the code is
-specific to that box; it is just what it was built and tested on.
+`glinet_gl-mt3000`, `aarch64_cortex-a53`), OpenWrt 25.12. The optional USB
+power-cycle strategy is specific to that hardware.
 
 - Full specification and design decisions: [`docs/SPEC.md`](docs/SPEC.md)
 - Prior-art and protocol research: [`docs/research.md`](docs/research.md)
@@ -89,7 +89,7 @@ config router-cot 'main'
 	option group '239.2.3.1'
 	option port '6969'
 	option ttl '1'
-	option strategy 'interval'      # or 'adaptive'
+	option strategy 'interval'      # or 'adaptive' or 'power-cycle'
 	option interval '5s'
 	option stale '5m'               # MUST exceed the worst-case report gap
 	option max_age '1m'
@@ -106,7 +106,8 @@ Two things the service refuses to do:
   exists, fans out over everything including the WAN, and is labelled as such.
 - **Start with `stale` ≤ the worst-case gap between reports.** The marker
   would expire between updates and blink in and out on every client. That gap
-  is `interval` in interval mode and `max_interval` in adaptive mode — checking
+  is `interval` in interval mode, `max_interval` in adaptive mode, and
+  `interval + acquire_timeout` in power-cycle mode — checking
   the floor instead would wave through a config that reports every 5 s while
   moving, goes quiet for ten minutes when parked, and expires from every client
   in between.
@@ -186,6 +187,36 @@ its command line.
 anything changed. Predictable and dumb: a router bolted to a mast sends an
 identical packet forever, and a router in a vehicle sends one whether it
 travelled two metres or two hundred.
+
+`option strategy 'power-cycle'` is an opt-in **GL-MT3000/Linux-only** mode
+for a directly attached USB GPS. It powers on the USB host, waits up to
+`acquire_timeout` (default `2m`) for a valid fix that can be published, then
+turns off the host for `interval` before trying again. A timeout also turns it
+off and retries after the interval. For example:
+
+```
+option strategy 'power-cycle'
+option interval '5m'
+option acquire_timeout '2m'
+option stale '30m'
+```
+
+The entire USB controller is switched, not just the GPS. The service refuses
+to switch off when it detects another USB device or a hub, but do not attach
+USB storage, a modem, or anything else while the strategy is running. It
+restores the controller on shutdown; a separate recovery process also attempts
+restoration if the daemon crashes. If recovery fails, the error is logged and
+the controller may need manual rebind or a reboot. Abrupt termination of both
+processes cannot be recovered by the watchdog. No battery savings have been
+measured.
+`-dry-run` cannot be combined with this strategy because it operates physical
+hardware.
+
+The daemon requires `stale` to exceed `interval + acquire_timeout`. Repeated
+failed acquisitions or delivery failures can still leave the marker stale;
+it never republishes an expired fix to keep a marker alive. Actual reports
+can be farther apart than `interval`, since acquisition takes time. GPS
+status and clock setting are unavailable when the receiver is off.
 
 `option strategy 'adaptive'` transmits on *change*:
 

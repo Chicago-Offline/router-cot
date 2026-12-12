@@ -261,13 +261,27 @@ return view.extend({
 		o = s.taboption('reporting', form.ListValue, 'strategy', _('Strategy'));
 		o.value('interval', _('Fixed interval'));
 		o.value('adaptive', _('On change (movement, turn, heartbeat)'));
+		o.value('power-cycle', _('USB power saving (GL-MT3000 only)'));
 		o.default = 'interval';
-		o.description = _('Fixed interval transmits on a timer whether or not anything changed. On change transmits when the router has travelled far enough or turned sharply enough, with a heartbeat so the marker never expires. With a fixed position nothing ever moves, so on-change reduces to the heartbeat.');
+		o.description = _('USB power saving turns off the entire USB controller between GPS acquisitions, disconnecting every USB device. Use only on a GL-MT3000 with a USB GPS; it is not suitable for USB storage, modems, or other devices.');
+		o.validate = function(section_id, value) {
+			var source = this.map.lookupOption('position_source', section_id);
+			if (value === 'power-cycle' && source && source[0].formvalue(section_id) === 'static')
+				return _('USB power saving requires a USB GPS, not a fixed position.');
+			return true;
+		};
 
 		o = s.taboption('reporting', form.Value, 'interval', _('Reporting interval'),
-			_('Transmit period in fixed-interval mode; a floor on the transmit rate in on-change mode. Go duration syntax: 5s, 30s, 2m.'));
+			_('Transmit period in fixed-interval mode; a floor on the transmit rate in on-change mode; or USB-off time after each power-saving attempt. Go duration syntax: 5s, 30s, 2m.'));
 		o.default = '5s';
 		o.placeholder = '5s';
+		o.validate = function(section_id, value) { return durationValidator(value); };
+
+		o = s.taboption('reporting', form.Value, 'acquire_timeout', _('GPS acquisition timeout'),
+			_('Maximum time to acquire and publish a fresh fix before switching USB off and retrying after the reporting interval.'));
+		o.depends('strategy', 'power-cycle');
+		o.default = '2m';
+		o.placeholder = '2m';
 		o.validate = function(section_id, value) { return durationValidator(value); };
 
 		o = s.taboption('reporting', form.Value, 'max_interval', _('Heartbeat interval'),
@@ -338,10 +352,17 @@ return view.extend({
 			var gapDef = (strat === 'adaptive') ? '1m' : '5s';
 			var gapOpt = this.map.lookupOption(gapName, section_id);
 			var gap = gapOpt ? parseGoDuration(gapOpt[0].formvalue(section_id) || gapDef) : null;
+			if (strat === 'power-cycle') {
+				var timeoutOpt = this.map.lookupOption('acquire_timeout', section_id);
+				var timeout = timeoutOpt ? parseGoDuration(timeoutOpt[0].formvalue(section_id) || '2m') : null;
+				gap = gap !== null && timeout !== null ? gap + timeout : null;
+			}
 			var st = parseGoDuration(value);
 			if (gap !== null && st !== null && st <= gap)
 				return (strat === 'adaptive')
 					? _('Stale must be longer than the heartbeat interval, or the marker expires between updates and blinks on and off in ATAK.')
+					: (strat === 'power-cycle')
+					? _('Stale must be longer than the reporting interval plus the GPS acquisition timeout.')
 					: _('Stale must be longer than the reporting interval, or the marker expires between updates and blinks on and off in ATAK.');
 			return true;
 		};
