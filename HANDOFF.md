@@ -1,6 +1,6 @@
 # HANDOFF — router-cot
 
-**Last updated:** 2026-12-09, after adding opt-in router telemetry (D12).
+**Last updated:** 2026-12-14, after implementing SPEC §12 runtime status.
 Read `docs/SPEC.md` for the goal and `docs/research.md` for verified findings
 and decisions D1–D12. `README.md` is current and describes the shipped service.
 
@@ -17,7 +17,8 @@ and decisions D1–D12. `README.md` is current and describes the shipped service
 | procd service + UCI + install scripts | done, verified on the GL-MT3000 |
 | LuCI app | Router info tab checked on the router; 🔴 the form could not save at all until the `interface` validator was fixed (D12). **TAK server tab file upload still not clicked** |
 | **router telemetry (`internal/telemetry`, `<__routercot>`)** | **deployed on the GL-MT3000 and captured on the wire (1027 B); rendering in ATAK not yet confirmed** |
-| SPEC §12 status JSON, §14 CI | not started |
+| SPEC §12 status JSON | implemented: private `/var/run/router-cot/status.json`, `router-cot status`; unit-tested, not yet deployed on hardware |
+| SPEC §14 CI | not started |
 
 The bench router is currently streaming to steintak with the enrolled cert
 `chioff-mesh-01muehl` (expires 2028-12-06) in `/etc/router-cot/`.
@@ -70,7 +71,7 @@ carries a hint. See D11.
    via the file widget, confirm it lands in `/etc/router-cot/` and the saved
    path is what the init script passes.
 2. Unicast delivery on hardware (still unexercised).
-3. SPEC §12 status output; SPEC §14 CI.
+3. Deploy and inspect SPEC §12 status output on the GL-MT3000; verify local permissions and the live fix/send fields. Then implement SPEC §14 CI.
 4. **Future, deliberately deferred (2026-12-09):** `tak://com.atakmap.app/preference?keyN&typeN&valueN`
    links (ATAK preference bundles; the server operator can issue one with the
    enrolment QR). Only `locationCallsign` maps to anything we have

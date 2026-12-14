@@ -37,6 +37,8 @@ func main() {
 		os.Exit(cmdServe(os.Args[2:]))
 	case "gps-rpc":
 		os.Exit(cmdGPSRPC(os.Args[2:]))
+	case "status":
+		os.Exit(cmdStatus(os.Args[2:]))
 	case "uid":
 		os.Exit(cmdUID(os.Args[2:]))
 	case "interfaces":
@@ -66,6 +68,7 @@ Subcommands:
   devices      list USB serial devices and their USB identity
   probe        open a GNSS receiver and print decoded fixes
   listen       join the CoT group and print what arrives (diagnostic)
+  status       print the local runtime status JSON
   interfaces   list interfaces eligible for multicast egress
   enroll       obtain a client certificate from a TAK server (tak:// link)
   uid          print this node's persistent CoT UID (-reset to mint a new one)

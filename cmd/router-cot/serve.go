@@ -116,6 +116,7 @@ func cmdServe(args []string) int {
 
 	dryRun := fs.Bool("dry-run", false, "print the CoT XML instead of transmitting")
 	gpsStatus := fs.Bool("gps-status", false, "expose local GPS status and manual clock setting on the private Unix socket")
+	statusFile := fs.String("status-file", "", "local runtime status JSON file (disabled unless set)")
 	_ = fs.Parse(args)
 
 	// Two streams, because procd maps them to syslog severities: stdout
@@ -360,6 +361,13 @@ func cmdServe(args []string) int {
 		maxAge: *maxAge,
 		dryRun: *dryRun,
 	}
+	provider := *gnssProvider
+	if staticMode {
+		provider = "static"
+	}
+	p.status = newRuntimeStatus(version, uid, cs, provider, runtimeDestinations(
+		*dryRun, sender, *group, *port, ifaces, *autoIfaces, unicast, tak, *takProto,
+	), *dryRun, time.Now())
 	var gps *gpsState
 	if *gpsStatus {
 		gps = &gpsState{static: staticMode, setClock: func(t time.Time) error {
@@ -448,6 +456,16 @@ func cmdServe(args []string) int {
 		}
 		return p.onFix(f)
 	}
+	var statusWriter *runtimeStatusWriter
+	if *statusFile != "" {
+		statusWriter, err = startRuntimeStatusWriter(*statusFile, func() runtimeStatusDocument {
+			return p.status.snapshot(time.Now(), *maxAge, p.tak)
+		}, errLog.Printf)
+		if err != nil {
+			errLog.Printf("error: start status file: %v", err)
+			return 1
+		}
+	}
 	var recoveryErr error
 	if rc.Mode == report.ModePowerCycle {
 		var power *usbpower.Controller
@@ -466,7 +484,21 @@ func cmdServe(args []string) int {
 	if takDone != nil {
 		<-takDone
 	}
+	if err != nil && !interrupted {
+		p.status.setError(err.Error())
+	}
+	p.status.stop()
+	var statusCloseErr error
+	if statusWriter != nil {
+		statusCloseErr = statusWriter.close()
+		if statusCloseErr != nil {
+			errLog.Printf("status file: %v", statusCloseErr)
+		}
+	}
 	p.summary()
+	if statusCloseErr != nil {
+		return 1
+	}
 	if recoveryErr != nil {
 		errLog.Printf("USB power recovery failed: %v", recoveryErr)
 		return 1
@@ -490,6 +522,7 @@ type publisher struct {
 	gate   *report.Gate
 	maxAge time.Duration
 	dryRun bool
+	status *runtimeStatus
 
 	mu        sync.Mutex
 	lastSent  time.Time
@@ -554,7 +587,8 @@ func (p *publisher) onFix(f gnss.Fix) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	now := time.Now().UTC()
+	now := time.Now()
+	p.status.observeFix(f, now)
 	d := p.gate.Decide(f, now)
 	if !d.Publish {
 		return false
@@ -563,12 +597,14 @@ func (p *publisher) onFix(f gnss.Fix) bool {
 	ev, err := cot.FromFix(f, p.cfg, now, p.maxAge)
 	if err != nil {
 		p.skipped++
+		p.status.skipped()
 		p.note(p.logger, "withheld", err.Error())
 		return false
 	}
 	payload, err := p.encode(ev)
 	if err != nil {
 		p.failed++
+		p.status.eventFailed(err.Error())
 		p.errLog.Printf("marshal: %v", err)
 		return false
 	}
@@ -588,8 +624,10 @@ func (p *publisher) onFix(f gnss.Fix) bool {
 	if p.sender != nil {
 		var err error
 		res, err = p.sender.Send(payload)
+		p.status.packetCounts(len(res.Sent), len(res.Failed))
 		if err != nil {
 			p.failed++
+			p.status.eventFailed(err.Error())
 			p.note(p.errLog, "send", err.Error())
 		} else {
 			delivered = true
@@ -607,6 +645,7 @@ func (p *publisher) onFix(f gnss.Fix) bool {
 	}
 	p.accept(f, now, d)
 	if len(res.Failed) > 0 {
+		p.status.setError("partial delivery: " + res.String())
 		p.note(p.errLog, "partial", "partial delivery: "+res.String())
 	}
 	if p.sent == 1 {
@@ -654,6 +693,7 @@ func (p *publisher) accept(f gnss.Fix, now time.Time, d report.Decision) {
 	p.gate.Accept(f, now, d.Reason)
 	p.lastSent = now
 	p.sent++
+	p.status.sendAccepted(now, !p.dryRun && p.sender != nil)
 	if d.Detail != "" {
 		p.note(p.logger, d.Reason, d.Detail)
 	}
@@ -768,6 +808,34 @@ func destDescription(ifaces []string, auto bool, unicast []string) string {
 		return "nowhere"
 	}
 	return strings.Join(parts, " + ")
+}
+
+func runtimeDestinations(dryRun bool, sender *transport.Sender, group string, port int, ifaces []string, auto bool, unicast []string, tak *takserver.Client, takProtocol string) []string {
+	var destinations []string
+	if dryRun {
+		destinations = append(destinations, "dry-run (no transmission)")
+	}
+	if sender != nil || dryRun {
+		if len(ifaces) > 0 {
+			destinations = append(destinations, fmt.Sprintf("udp://%s:%d via %s", group, port, strings.Join(ifaces, ",")))
+		} else if auto {
+			destinations = append(destinations, fmt.Sprintf("udp://%s:%d via auto-interfaces", group, port))
+		}
+		for _, address := range unicast {
+			destinations = append(destinations, "udp://"+address)
+		}
+	}
+	if tak != nil {
+		protocol := takProtocol
+		if protocol == "" {
+			protocol = "tls"
+		}
+		destinations = append(destinations, protocol+"://"+tak.Addr())
+	}
+	if len(destinations) == 0 {
+		destinations = append(destinations, "none")
+	}
+	return destinations
 }
 
 // hardwareModel reports the board name for detail/takv.

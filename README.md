@@ -457,6 +457,7 @@ router-cot devices      list candidate USB serial / NMEA receivers
 router-cot probe        read N fixes from a receiver and print them
 router-cot listen       join the group and dump what is on it
 router-cot enroll       obtain a TAK server client certificate from a tak:// link
+router-cot status       print the local runtime status JSON
 router-cot interfaces   list multicast-capable interfaces
 router-cot uid          show or reset the persistent CoT UID
 router-cot version      build info
@@ -488,6 +489,19 @@ every client draw a new marker and keep the old one until it goes stale.
 procd maps stdout to `daemon.info` and stderr to `daemon.err`. Routine events
 (startup, first publish, a withheld fix recovering) go to stdout; only genuine
 faults go to stderr.
+
+The packaged OpenWrt and systemd services write a private, local-only JSON
+snapshot to `/var/run/router-cot/status.json`, refreshed once per second.
+Read it with `router-cot status` (or `router-cot status -file PATH`); the file
+is mode `0600` because it may contain the router's last reported coordinates.
+Manual `serve` runs can enable it with `-status-file PATH`; it is disabled by
+default to preserve unprivileged runs. The snapshot includes build and
+identity, provider/fix freshness, known satellite counts, destinations,
+transmission counters, and the latest error. Missing GNSS values are omitted
+rather than replaced with zero. No network status endpoint is opened. For
+NMEA/GPSD, `gps_connected` means a receiver report arrived within the last
+five seconds; `position` is the latest valid fix and can remain visible with
+`fix_publishable: false` after it becomes stale.
 
 ```sh
 logread -e router-cot                      # everything

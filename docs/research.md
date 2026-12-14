@@ -3,6 +3,28 @@
 Working log of upstream findings, license checks, and design decisions.
 Spec requires recording findings here before writing code (SPEC §2).
 
+## Local runtime status file (2026-12-14)
+
+- Implement SPEC §12 with a JSON snapshot at
+  `/var/run/router-cot/status.json`, alongside the existing private GPS control
+  socket. The file is local-only; do not add a network listener.
+- Use only the Go standard library for JSON encoding and atomic file
+  replacement. No upstream implementation is needed or copied, and no
+  dependency or license changes are introduced.
+- Restrict the runtime directory and status file to the service owner. Status
+  includes the router's last reported coordinates, so it must not be made
+  world-readable by default.
+- Include build/identity/provider, process uptime, GNSS freshness and
+  fix-quality fields (omitting unknown values), destination descriptions,
+  successful transmission time, packet/event counters, lifecycle state, and
+  the latest error. Do not synthesize missing coordinates or satellite counts.
+- Keep the file fresh periodically even when no fix arrives; atomic rename
+  prevents readers from observing partial JSON. A `status` CLI command reads
+  the local file and reports unavailable/malformed status as an error.
+- This is an implementation decision for local observability, not physical
+  acceptance evidence. Verify service behavior in tests; validate file access
+  and UI integration on the GL-MT3000 separately.
+
 ## Shared GPSD source (2026-12-12)
 
 - OpenWrt packages' [GPSD Makefile](https://github.com/openwrt/packages/blob/master/utils/gpsd/Makefile)
