@@ -39,7 +39,6 @@ Spec requires recording findings here before writing code (SPEC §2).
   OpenMANET coexistence test. Mock-server tests cover GPSD reconnect and
   clearing the fix. macOS GPSD 3.28 failed to serve reports in this
   environment after shared-memory errors, so it was not used as validation.
-
 ### Physical GPSD validation (2026-12-12)
 
 - Physical GL-MT3000 `CHIOFF-RTR-01`, OpenWrt 25.12.6:
@@ -57,46 +56,6 @@ Spec requires recording findings here before writing code (SPEC §2).
   does not include GL-MT3000. Shutdown of the old daemon logged a nil GPS
   service panic; the replacement process started. Fixing OpenMANET's board
   support requires a separate change to openmanet-wifi.
-
-## GPS status and manual clock setting (2026-12-09)
-
-- The existing NMEA reader owns the receiver; a LuCI status view must consume
-  its fixes rather than open the serial device a second time. Fixes are
-  emitted when the next epoch begins, so using the emission time as the GPS
-  timestamp would set the clock about an epoch late.
-- OpenWrt's rpcd executable-plugin interface calls programs in
-  `/usr/libexec/rpcd` with `list` or `call METHOD` and exchanges JSON.
-  Source: https://openwrt.org/docs/techref/rpcd (search excerpt; direct page
-  was blocked by the site's anti-bot protection). OpenWrt rpcd's upstream
-  `main.c` confirms reload re-execs rpcd and rediscovers plugins; LuCI's
-  `luci.mk` reloads rpcd after package installation. Use a narrowly scoped
-  read/status and write/set-time ACL, not unrestricted executable access.
-- The requested clock action is manual, not a time discipline service. It
-  changes the system clock for every service, can conflict with sysntpd, and
-  is only an approximate serial-NMEA timestamp, not PPS-grade time. Require
-  a recent valid RMC position and dated UTC, do not depend on the possibly
-  wrong wall clock for freshness, and report errors rather than claiming
-  success. An active NTP service may later change the clock.
-- Display no coordinates or lock from an expired fix, and distinguish unknown
-  satellite counts from a reported zero. Static-position mode does not read
-  GPS.
-
-### Hardware verification (2026-12-09)
-
-Deployed the development build on the GL-MT3000, OpenWrt 25.12.6, with the
-u-blox 7 on `/dev/ttyACM0`. The existing configuration and UID file were
-unchanged by SHA-256, and the service resumed publishing after restart.
-The installed rpcd plugin registered both methods. In authenticated LuCI the
-panel displayed a 3D lock, 9 used / 13 visible satellites, position, and
-receiver UTC; coordinates are deliberately not recorded here.
-
-The UI confirmation and manual clock button returned success; the daemon
-logged the clock change. A subsequent read showed system UTC one second
-ahead of the last completed GPS epoch, consistent with epoch buffering.
-sysntpd remained running. This verifies the live path, not precision timing
-or behavior when NTP subsequently adjusts time. Disconnect/reconnect, no-fix,
-stale status, static mode and read-only LuCI access were not exercised on
-hardware; no-fix/stale/static paths have unit tests.
 
 ## GL-MT3000 USB GPS power test (2026-12-12)
 
@@ -139,6 +98,94 @@ hardware; no-fix/stale/static paths have unit tests.
   regulator discovery, lock acquisition and guard startup/shutdown with USB
   already on; it did not switch power or test crash recovery. The existing
   router service stayed running.
+
+## Raspberry Pi OS / systemd (2026-12-09)
+
+- `meshpi.local` is a physical aarch64 Raspberry Pi running Debian 13
+  (trixie), systemd 257. SSH and passwordless sudo are available. Its
+  interfaces include an uplink and container bridges; automatic multicast
+  selection can expose a position beyond the intended LAN.
+- A u-blox 7 receiver appeared as `/dev/ttyACM0`, with a stable
+  `/dev/serial/by-id/` symlink. Neither gpsd service nor socket was active,
+  and no process was observed using the device. Direct NMEA must remain the
+  only reader.
+- Unlike OpenWrt, Raspberry Pi OS has no UCI/procd or LuCI integration.
+  systemd's `EnvironmentFile=` and `ExecStart=` support passing the existing
+  daemon flags without a shell; `StateDirectory=` provides persistent state.
+  See https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html
+  and https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html.
+- Use the existing MIT-licensed daemon and Go standard library, not upstream
+  GPL code. The optional TLS dependency's BSD-3-Clause license was verified
+  in D11. No new dependency or network configuration is needed.
+- Ship stopped, with no destination selected. Automatic interface selection
+  is explicitly opt-in and may include the WAN and container networks.
+  No GPS position or accuracy is fabricated if the receiver has no fix.
+
+### Physical Pi verification
+
+Installed on `meshpi.local`, enabled with Eric's requested `MESHPI-RTR`
+callsign, USB ID `1546:01a7`, TTL 1 and explicit automatic interface
+selection. The receiver opened and a valid fix produced an event. Automatic
+selection included `eth0`, `wlan0`, `wlan1`, Docker bridges and `docker0`;
+this deliberately includes the uplink, as requested. A raw packet capture on
+`eth0` decoded the multicast XML and checked the callsign, persistent UID,
+GPS provenance and nonzero position; coordinates were not logged here.
+
+The empty configuration refused to transmit. A fixed-position dry run
+produced a human-entered CoT event without network transmission. Installing
+over an active service was refused; a stopped-service reinstall preserved the
+configuration and UID byte-for-byte, and the restarted service resumed
+publishing. The unit passed `systemd-analyze verify`. ATAK display, a Pi
+reboot, and receiver unplug/replug were not tested.
+
+Retested 2026-12-14 at `7d42198` (after the GPSD provider landed). The
+installer again refused an active service; the stopped-service upgrade
+preserved the configuration and UID byte-for-byte; the unit passed
+`systemd-analyze verify`; and the service restarted. The u-blox receiver had
+been unplugged since 2026-12-13 21:12, so no GNSS fix or multicast packet was
+re-verified. The service retried resolution every 2 s and did not transmit a
+fabricated position. A fixed-position dry run produced `how=h-e` with unknown
+accuracy.
+
+## GPS status and manual clock setting (2026-12-09)
+
+- The existing NMEA reader owns the receiver; a LuCI status view must consume
+  its fixes rather than open the serial device a second time. Fixes are
+  emitted when the next epoch begins, so using the emission time as the GPS
+  timestamp would set the clock about an epoch late.
+- OpenWrt's rpcd executable-plugin interface calls programs in
+  `/usr/libexec/rpcd` with `list` or `call METHOD` and exchanges JSON.
+  Source: https://openwrt.org/docs/techref/rpcd (search excerpt; direct page
+  was blocked by the site's anti-bot protection). OpenWrt rpcd's upstream
+  `main.c` confirms reload re-execs rpcd and rediscovers plugins; LuCI's
+  `luci.mk` reloads rpcd after package installation. Use a narrowly scoped
+  read/status and write/set-time ACL, not unrestricted executable access.
+- The requested clock action is manual, not a time discipline service. It
+  changes the system clock for every service, can conflict with sysntpd, and
+  is only an approximate serial-NMEA timestamp, not PPS-grade time. Require
+  a recent valid RMC position and dated UTC, do not depend on the possibly
+  wrong wall clock for freshness, and report errors rather than claiming
+  success. An active NTP service may later change the clock.
+- Display no coordinates or lock from an expired fix, and distinguish unknown
+  satellite counts from a reported zero. Static-position mode does not read
+  GPS.
+
+### Hardware verification (2026-12-09)
+
+Deployed the development build on the GL-MT3000, OpenWrt 25.12.6, with the
+u-blox 7 on `/dev/ttyACM0`. The existing configuration and UID file were
+unchanged by SHA-256, and the service resumed publishing after restart.
+The installed rpcd plugin registered both methods. In authenticated LuCI the
+panel displayed a 3D lock, 9 used / 13 visible satellites, position, and
+receiver UTC; coordinates are deliberately not recorded here.
+
+The UI confirmation and manual clock button returned success; the daemon
+logged the clock change. A subsequent read showed system UTC one second
+ahead of the last completed GPS epoch, consistent with epoch buffering.
+sysntpd remained running. This verifies the live path, not precision timing
+or behavior when NTP subsequently adjusts time. Disconnect/reconnect, no-fix,
+stale status, static mode and read-only LuCI access were not exercised on
+hardware; no-fix/stale/static paths have unit tests.
 
 ## Prior art we already own (start here, don't rediscover)
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=Router CoT position publisher
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/router-cot/router-cot.env
+StateDirectory=router-cot
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/router-cot serve -uid-file /var/lib/router-cot/uid $ROUTER_COT_ARGS
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

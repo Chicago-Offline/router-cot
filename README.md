@@ -1,6 +1,6 @@
 # router-cot
 
-Standalone OpenWrt service: a USB GNSS receiver (or a typed-in fixed coordinate)
+Standalone OpenWrt or systemd Linux service: a USB GNSS receiver (or a typed-in fixed coordinate)
 becomes a Cursor-on-Target position, published to ATAK over serverless UDP
 multicast.
 
@@ -11,8 +11,8 @@ upstream TAK server over TLS; that is the one destination designed to leave
 the local network, and it is off unless you turn it on.
 
 **Hardware target:** GL.iNet GL-MT3000 "Beryl AX" (`mediatek/filogic`, profile
-`glinet_gl-mt3000`, `aarch64_cortex-a53`), OpenWrt 25.12. The optional USB
-power-cycle strategy is specific to that hardware.
+`glinet_gl-mt3000`, `aarch64_cortex-a53`), OpenWrt 25.12. A systemd installation
+is also available for Raspberry Pi OS and other compatible Linux systems.
 
 - Full specification and design decisions: [`docs/SPEC.md`](docs/SPEC.md)
 - Prior-art and protocol research: [`docs/research.md`](docs/research.md)
@@ -66,7 +66,68 @@ It probes the router's `uname -m`, maps it to a `GOARCH` (including
 See [`packaging/openwrt/README.md`](packaging/openwrt/README.md). The Makefile
 is format-agnostic — ipk on 24.10, apk on 25.12.
 
+### Raspberry Pi OS / systemd Linux
+
+From a machine with Go and SSH access, cross-build and install on the Pi:
+
+```sh
+sh scripts/install-linux.sh -H pi@meshpi.local
+```
+
+The target needs systemd, GNU `install`, and passwordless `sudo` for the SSH
+user. Supported architectures are arm64, armv7, armv6 and amd64. The installer
+does not start or enable the service, preserves an existing configuration and
+UID, and refuses to replace a running service. Stop the service before an
+upgrade. It does not configure networking or install GNSS drivers.
+
+Edit `/etc/router-cot/router-cot.env` on the Pi. The file is installed
+root-readable only; keep it private if it contains TAK passwords. Supply
+daemon flags in `ROUTER_COT_ARGS`:
+
+```sh
+# Direct USB NMEA, on a specifically chosen LAN interface:
+ROUTER_COT_ARGS="-interface wlan1 -ttl 1 -callsign MESHPI-RTR -usb-id 1546:01a7"
+
+# Alternatively, a fixed position, using YOUR actual coordinates:
+# ROUTER_COT_ARGS="-interface wlan1 -ttl 1 -lat LATITUDE -lon LONGITUDE"
+```
+
+Choose the interface for your own LAN; `wlan1` is only an example. For a
+specific receiver use `-device /dev/serial/by-id/...` or its USB ID; inspect
+with `router-cot devices`. Do not run gpsd or another reader against the same
+serial port in direct NMEA mode. For a shared receiver use
+`-gnss-provider gpsd` instead; see the GPSD section below. A missing or
+invalid fix does not produce a position.
+`-auto-interfaces` is an explicit alternative that sends on **all eligible
+interfaces, including WAN and container interfaces**. `-ttl 1` limits multicast
+to one hop, not to a particular network.
+
+Arguments are parsed by systemd, not a shell: quote a value containing spaces
+with single quotes inside the outer double quotes. The daemon's `serve -h`
+lists all flags. Put TAK passwords in `ROUTER_COT_TAK_P12_PASSWORD` and
+`ROUTER_COT_TAK_TRUSTSTORE_PASSWORD` environment entries in the same file,
+not in command-line flags. Linux Wi-Fi client and signal telemetry requires
+OpenWrt's `ubus`/`iwinfo` and is unavailable without them.
+
+After configuration, deliberately enable and start it:
+
+```sh
+sudo systemctl enable --now router-cot
+sudo systemctl status router-cot
+sudo journalctl -u router-cot -f
+```
+
+Restart with `sudo systemctl restart router-cot` after edits. The UID persists
+at `/var/lib/router-cot/uid`; retain that file to keep the same ATAK marker.
+To remove the installation, stop and disable the service, remove
+`/etc/systemd/system/router-cot.service` and `/usr/local/bin/router-cot`,
+then run `sudo systemctl daemon-reload`. Configuration and UID are left in
+place unless you explicitly remove them. LuCI and its GPS status/clock panel
+are OpenWrt-only; no web UI is installed on the Pi.
+
 ## Configure
+
+The following UCI and LuCI configuration applies to OpenWrt.
 
 Web UI: **LuCI → Services → Router CoT** (tabs: General, Position, Reporting,
 Network, Router info, TAK server, Identity).
