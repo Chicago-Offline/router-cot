@@ -78,6 +78,43 @@ func TestEncodeDropsTelemetryRatherThanFragment(t *testing.T) {
 	}
 }
 
+func TestGNSSNoFixStatusIsRateLimitedAndIncludesSatelliteCounts(t *testing.T) {
+	var out bytes.Buffer
+	p := &publisher{logger: log.New(&out, "", 0)}
+	start := time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC)
+
+	fix := gnss.Fix{
+		Mode:            gnss.ModeNoFix,
+		SatsUsed:        0,
+		SatsUsedValid:   true,
+		SatsInView:      7,
+		SatsInViewValid: true,
+	}
+	p.reportFixStatus(fix, start)
+	if got, want := out.String(), "gnss: no fix yet (satellites used: 0, in view: 7)\n"; got != want {
+		t.Fatalf("first no-fix status = %q, want %q", got, want)
+	}
+
+	fix.SatsInView = 8
+	p.reportFixStatus(fix, start.Add(30*time.Second))
+	if got, want := out.String(), "gnss: no fix yet (satellites used: 0, in view: 7)\n"; got != want {
+		t.Fatalf("repeated no-fix status = %q, want %q", got, want)
+	}
+	p.reportFixStatus(fix, start.Add(time.Minute))
+	if got, want := out.String(), "gnss: no fix yet (satellites used: 0, in view: 7)\ngnss: no fix yet (satellites used: 0, in view: 8)\n"; got != want {
+		t.Fatalf("periodic no-fix status = %q, want %q", got, want)
+	}
+
+	fix.Valid = true
+	fix.Mode = gnss.Mode3D
+	fix.Quality = gnss.QualityGPS
+	p.reportFixStatus(fix, start.Add(61*time.Second))
+	p.reportFixStatus(gnss.Fix{Mode: gnss.ModeNoFix}, start.Add(62*time.Second))
+	if got, want := out.String(), "gnss: no fix yet (satellites used: 0, in view: 7)\ngnss: no fix yet (satellites used: 0, in view: 8)\ngnss: no fix yet\n"; got != want {
+		t.Fatalf("status after fix recovery = %q, want %q", got, want)
+	}
+}
+
 func TestGPSDRejectsConflictingConfiguration(t *testing.T) {
 	tests := [][]string{
 		{"-gnss-provider", "invalid"},

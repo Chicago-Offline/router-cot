@@ -39,7 +39,7 @@ func (r *Reader) Run(ctx context.Context, fn func(gnss.Fix)) error {
 	for ctx.Err() == nil {
 		conn, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", address)
 		if err == nil {
-			r.event("connected to " + address)
+			r.event("connected to " + address + "; waiting for first GNSS fix")
 			delay = time.Second
 			err = r.stream(ctx, conn, fn)
 			conn.Close()

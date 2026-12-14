@@ -63,7 +63,7 @@ func (r *Reader) Run(ctx context.Context, fn func(gnss.Fix)) error {
 			}
 			continue
 		}
-		r.event("opened " + dev.String())
+		r.event("opened " + dev.String() + "; waiting for first GNSS fix")
 		if err := r.stream(ctx, dev, fn); err != nil && !errors.Is(err, ErrClosed) {
 			r.event("stream ended: " + err.Error())
 		}

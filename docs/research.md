@@ -147,6 +147,26 @@ re-verified. The service retried resolution every 2 s and did not transmit a
 fabricated position. A fixed-position dry run produced `how=h-e` with unknown
 accuracy.
 
+On 2026-12-14 the receiver was reattached and the service opened it as
+`/dev/ttyACM0` (`1546:01a7`) without a restart. No successful publication or
+outbound GPS CoT packet was observed during the initial follow-up. The NMEA
+reader emits completed epochs (including no-fix epochs with satellite counts),
+but the service lacked a dedicated no-fix status. The new diagnostics log
+when the source starts waiting for a fix and report no-fix status with
+available satellite counts. They do not change publication behavior.
+
+The diagnostics change was then installed on meshpi. The systemd unit passed
+`systemd-analyze verify`, the existing configuration and UID were preserved,
+and the service returned to active. Logs showed the receiver opening with
+"waiting for first GNSS fix", followed by a successful first event publication.
+The physical no-fix/satellite-count message was not exercised because a
+publishable fix arrived promptly; its rate limiting and satellite-count
+format are covered by unit tests.
+
+A later capture on `eth0` verified a fresh GPS-derived CoT event for
+`MESHPI-RTR` sent to `239.2.3.1:6969` with TTL 1. Eric confirmed that the
+marker appeared in ATAK. Coordinates were not recorded in these notes.
+
 ## GPS status and manual clock setting (2026-12-09)
 
 - The existing NMEA reader owns the receiver; a LuCI status view must consume

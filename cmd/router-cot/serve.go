@@ -435,22 +435,25 @@ func cmdServe(args []string) int {
 	}
 
 	onFix := func(f gnss.Fix) {
+		p.reportFixStatus(f, time.Now())
 		if gps != nil && !staticMode {
 			gps.update(f)
 		}
 		p.onFix(f)
+	}
+	publishFix := func(f gnss.Fix) bool {
+		p.reportFixStatus(f, time.Now())
+		if gps != nil {
+			gps.update(f)
+		}
+		return p.onFix(f)
 	}
 	var recoveryErr error
 	if rc.Mode == report.ModePowerCycle {
 		var power *usbpower.Controller
 		power, err = usbpower.New()
 		if err == nil {
-			err = runPowerCycles(ctx, src, func(f gnss.Fix) bool {
-				if gps != nil {
-					gps.update(f)
-				}
-				return p.onFix(f)
-			}, func() error {
+			err = runPowerCycles(ctx, src, publishFix, func() error {
 				return checkUSBDevices(nmea.Selector{Path: *device, VIDPID: *usbID, Serial: *usbSerial})
 			}, statusPower{cyclePower: power, gps: gps}, *interval, *acquireTimeout, logger, errLog)
 			recoveryErr = power.Close()
@@ -495,6 +498,9 @@ type publisher struct {
 	failed    int
 	lastKey   string
 	whyRepeat int
+
+	fixStatus   string
+	fixStatusAt time.Time
 
 	telemOversize bool
 }
@@ -607,6 +613,34 @@ func (p *publisher) onFix(f gnss.Fix) bool {
 		p.logger.Printf("first event published: %s (%d bytes, %s)", ev.UID, len(payload), res)
 	}
 	return true
+}
+
+func (p *publisher) reportFixStatus(f gnss.Fix, now time.Time) {
+	if f.Valid && f.Mode != gnss.ModeNoFix && f.Quality != gnss.QualityInvalid {
+		p.mu.Lock()
+		p.fixStatus, p.fixStatusAt = "", time.Time{}
+		p.mu.Unlock()
+		return
+	}
+
+	var counts []string
+	if f.SatsUsedValid {
+		counts = append(counts, fmt.Sprintf("used: %d", f.SatsUsed))
+	}
+	if f.SatsInViewValid {
+		counts = append(counts, fmt.Sprintf("in view: %d", f.SatsInView))
+	}
+	message := "no fix yet"
+	if len(counts) != 0 {
+		message += " (satellites " + strings.Join(counts, ", ") + ")"
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.fixStatus != "no-fix" || now.Sub(p.fixStatusAt) >= time.Minute {
+		p.logger.Printf("gnss: %s", message)
+		p.fixStatus, p.fixStatusAt = "no-fix", now
+	}
 }
 
 // accept records a successful publication. Only transmitted positions advance
